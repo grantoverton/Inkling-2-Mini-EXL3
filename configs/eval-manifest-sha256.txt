@@ -1,0 +1,15 @@
+# Pinned Evaluation Dataset Manifests (Zero Training Overlap)
+
+## Standard 6-Domain Evaluation Corpus (48 rows x 2,048 tokens = 98,304 tokens)
+# Domains: chat (12), code (12), wiki (9), multilingual (6), tools (6), self (3)
+std6_48x2048_manifest_sha256 = 51b7b6f870c011eaecbe497d5cb2ff91314066cfa761b992a5959bdec75c7596
+
+## Extended 8-Domain Agentic Slice (131,072 additional tokens; 229,376 tokens combined)
+# Domains: agentic_medium (4 x 8,192 = 32,768 tokens), agentic_long (2 x 16,384 + 2 x 32,768 = 98,304 tokens)
+agentic_med_long_rows_sha256 = 3a4fc712caef3e598b9f7feae686c08b6d187535d266c4b12401c82a260db196
+
+## Shipped 32K Vocabulary Shortlist (dflash2/df2-vocab-32k.u32, 131,072 bytes)
+df2_vocab_32k_sha256 = 08a784fe7f2c4338edb06323b71629eb55e391cb8f8c754e6b8f984df12148d2
+
+## Official Base Checkpoints
+thinkingmachines_inkling2_mini_revision = 1fb4134b9a74f9681054f4ef82e4bf1f458a2337

@@ -1,0 +1,32 @@
+{
+ "code": [
+  "Write a Rust function that takes a slice of i64 and returns the length of the longest strictly increasing contiguous run. Include a few unit tests.",
+  "This Python function is supposed to merge two sorted lists but drops the last element sometimes. Fix it and explain the bug:\n\ndef merge(a, b):\n    out = []\n    i = j = 0\n    while i < len(a) - 1 and j < len(b) - 1:\n        if a[i] <= b[j]:\n            out.append(a[i]); i += 1\n        else:\n            out.append(b[j]); j += 1\n    return out + a[i:] + b[j:]",
+  "Write a Zig function that reverses the words in a byte slice in place, without allocating. Words are separated by single spaces.",
+  "I have a SQL table orders(id, customer_id, total_cents, created_at). Write a query that returns each customer's three largest orders, with ties broken by the most recent order first.",
+  "Write a POSIX shell script that finds every file larger than 100 MB under a directory given as the first argument and prints the size in megabytes followed by the path, largest first.",
+  "Refactor this Python into smaller functions with clear names, keeping behaviour the same:\n\ndef process(rows):\n    res = []\n    for r in rows:\n        if r.get('status') == 'active' and r.get('age', 0) >= 18:\n            n = r['first'].strip().title() + ' ' + r['last'].strip().title()\n            e = r['email'].strip().lower()\n            if '@' in e:\n                res.append({'name': n, 'email': e})\n    res.sort(key=lambda x: x['name'])\n    return res",
+  "Write a regular expression that matches ISO 8601 dates of the form YYYY-MM-DD where the month is 01 to 12 and the day is 01 to 31, and explain each part of it.",
+  "Write pytest tests for a function slugify(title: str) -> str that lowercases, replaces runs of non-alphanumeric characters with a single hyphen, and strips leading and trailing hyphens."
+ ],
+ "prose": [
+  "Write a short essay on why the printing press changed how ordinary people related to written knowledge in fifteenth and sixteenth century Europe.",
+  "Write the opening of a short story about a lighthouse keeper who notices that the ships passing at night have stopped answering her signal.",
+  "Summarize this situation for a manager in one paragraph: a small bakery switched flour suppliers in March to save money, customers began complaining in April that the bread went stale faster, two wholesale accounts cancelled in May, and the owner is now deciding whether to switch back at a higher price.",
+  "Explain how plate tectonics produces both mountain ranges and deep ocean trenches, for a curious adult with no science background.",
+  "Rewrite this paragraph so it is clearer and more direct: Due to the fact that the meeting was, for a variety of reasons that were not entirely within the control of the organizers, postponed on more than one occasion, it came to be the case that a number of the participants were no longer in a position to attend.",
+  "Explain the causes of the fall of the Western Roman Empire, giving weight to both internal weaknesses and outside pressure.",
+  "Write a reflective essay about what is lost and what is gained when a family moves from a small town to a large city.",
+  "Explain how vaccines train the immune system, from the first injection to the body's response on meeting the real pathogen years later."
+ ],
+ "chat": [
+  "hey, what's a good way to stay awake during a long afternoon of meetings without drinking more coffee?",
+  "I have a free Saturday and about fifty dollars. Any ideas for a fun day that isn't just staying home?",
+  "My roommate keeps leaving dishes in the sink for days. How do I bring it up without starting a fight?",
+  "Is it better to buy a used car that is three years old or lease a new one? I drive about 8,000 miles a year.",
+  "Can you help me plan a simple dinner for six people? One of them is vegetarian and I only have about an hour to cook.",
+  "What's the difference between a latte, a cappuccino and a flat white?",
+  "I want to start running but I get bored quickly. Any tips to make it stick?",
+  "I'm visiting Lisbon for three days in spring. What should I not miss, and what can I skip?"
+ ]
+}

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inkling2-mini-exl3"
+version = "0.2.0"
+description = "Reproducible EXL3 2.49 bpw quantization, Block-FP8 dense packing, KL healing, NVFP4 DFlash2 QAT, and float64 evaluation pipeline for Inkling-2-Mini."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "safetensors>=0.4",
+    "datasets>=2.18",
+]
+
+[project.optional-dependencies]
+apple = [
+    "mlx>=0.32.4",
+    "mlx-lm @ git+https://github.com/jundot/mlx-lm@0c4c99192230f1943dd468d297f0b8a64ae7b7c2",
+    "ponyexl3 @ git+https://github.com/beamivalice/PonyExl3@8e7fa6b1556f59fc669e25087903b279b9b0346f",
+]
+cuda = [
+    "torch>=2.4",
+    "transformers>=4.46",
+    "huggingface-hub>=0.25",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["inkling2_exl3*"]
