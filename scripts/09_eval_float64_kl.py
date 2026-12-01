@@ -10,7 +10,8 @@ Implements the exact full-vocabulary float64 Top-and-KLD contract
     across rows 0..L-2 against ids[1:]
 
 Supports four candidate pack loaders on Apple Silicon (MLX):
-  - design-b: EXL3 experts + baked 1x128 FP8 embed + 128x128 Block-FP8 dense (Stage 2 Design B)
+  - design-b: EXL3 experts + baked 128x128 Block-FP8 dense/unembed + V2 EXL3-K4 mcg /
+              NVFP4-4/6 or V1 1x128 FP8 token embeddings (auto-detected)
   - exl3:     EXL3 experts with BF16 dense weights
   - sage:     SAGE REXL3 pack (via inkling2_exl3.sage_pack)
   - mlx:      Standard MLX quantized checkpoint (e.g., 8-bit MLX reference)
@@ -259,8 +260,19 @@ def dequant_block_fp8_mlx(q_u8: np.ndarray, scale_inv_f32: np.ndarray):
     return dq.astype(mx.bfloat16)
 
 
+def _load_v2_embed_decoders():
+    import importlib.util
+
+    p = Path(__file__).resolve().parent / "07b_bake_v2_zero_bw.py"
+    spec = importlib.util.spec_from_file_location("bake_v2_zero_bw", p)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.decode_exl3_embed_matrix_f32, mod.decode_nvfp4_matrix_f32
+
+
 def load_all_llm_dense_onto_candidate(model_c, pack_dir: Path) -> dict[str, Any]:
-    """Load all 646 LLM dense tensors (146 Block-FP8 + 500 BF16/F32) from dense-00001.safetensors."""
+    """Load all LLM dense tensors from dense-00001.safetensors (V1 FP8 embed or V2 EXL3-K4 / NVFP4 embed)."""
     import mlx.core as mx
     from mlx.utils import tree_flatten
 
@@ -268,12 +280,54 @@ def load_all_llm_dense_onto_candidate(model_c, pack_dir: Path) -> dict[str, Any]
     dense_sha = sha256_file(dense_path)
     header, data_start = read_safetensors_header(dense_path)
 
+    embed_mode = "fp8"
+    if "model.llm.embed.trellis" in header:
+        embed_mode = "exl3"
+    elif "model.llm.embed.weight" in header and header["model.llm.embed.weight"]["dtype"] == "U8":
+        embed_mode = "nvfp4"
+    elif "model.llm.embed.weight" in header and header["model.llm.embed.weight"]["dtype"] == "BF16":
+        embed_mode = "bf16"
+
     raw_weights: dict[str, Any] = {}
     fp8_count = 0
     nonfp8_count = 0
     with dense_path.open("rb") as f:
+        if embed_mode in ("exl3", "nvfp4"):
+            decode_exl3_embed, decode_nvfp4 = _load_v2_embed_decoders()
+            if embed_mode == "exl3":
+                def _read_np(k: str, dtype: str) -> np.ndarray:
+                    m = header[k]
+                    f.seek(data_start + m["data_offsets"][0])
+                    return np.frombuffer(
+                        f.read(m["data_offsets"][1] - m["data_offsets"][0]), dtype=dtype
+                    ).reshape(m["shape"])
+
+                tr = _read_np("model.llm.embed.trellis", "<i2")
+                svh = _read_np("model.llm.embed.svh", "<f2")
+                suh = _read_np("model.llm.embed.suh", "<f2")
+                cb = "mul1" if "model.llm.embed.mul1" in header else ("mcg" if "model.llm.embed.mcg" in header else "default")
+                emb_f32 = decode_exl3_embed(tr, svh, suh, codebook=cb)
+            else:
+                def _read_np(k: str, dtype: str) -> np.ndarray:
+                    m = header[k]
+                    f.seek(data_start + m["data_offsets"][0])
+                    return np.frombuffer(
+                        f.read(m["data_offsets"][1] - m["data_offsets"][0]), dtype=dtype
+                    ).reshape(m["shape"])
+
+                c_u8 = _read_np("model.llm.embed.weight", np.uint8)
+                s_u8 = _read_np("model.llm.embed.weight_scale", np.uint8)
+                g_f32 = float(_read_np("model.llm.embed.weight_scale_2", "<f4").reshape(-1)[0])
+                emb_f32 = decode_nvfp4(c_u8, s_u8, g_f32)
+            emb_arr = mx.array(emb_f32, dtype=mx.bfloat16)
+            mx.eval(emb_arr)
+            raw_weights["model.llm.embed.weight"] = emb_arr
+            del emb_f32
+
         for key, meta in header.items():
             if key == "__metadata__" or key.endswith("_scale_inv"):
+                continue
+            if embed_mode in ("exl3", "nvfp4") and key.startswith("model.llm.embed."):
                 continue
             dt = meta["dtype"]
             sh = meta["shape"]
@@ -321,6 +375,7 @@ def load_all_llm_dense_onto_candidate(model_c, pack_dir: Path) -> dict[str, Any]
     mx.clear_cache()
     return {
         "dense_00001_sha256": dense_sha,
+        "embed_mode": embed_mode,
         "fp8_modules": fp8_count,
         "non_fp8_tensors": nonfp8_count,
         "sanitized_loaded": len(sanitized),

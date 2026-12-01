@@ -1,6 +1,6 @@
-# Benchmarks & Evaluation Protocol
+# Benchmarks & Evaluation Protocol (V2)
 
-This document defines the exact quality and performance measurement protocols used for [`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3) and records verified results. Every reported number traces to a saved JSON run artifact.
+This document defines the exact quality and performance measurement protocols used for V2 **[`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3)** and **[`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated)** and records verified results. Every reported number traces to a saved JSON run artifact.
 
 ---
 
@@ -8,115 +8,130 @@ This document defines the exact quality and performance measurement protocols us
 
 ### Methodology
 
-- **Teacher:** Official [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (`1fb4134b`) BF16 reference, verified at `KL = 0.0000` / `100.00%` top-1 against dual independent expert unpackers (`scripts/02_check_unpack.py`).
+- **Teachers:**
+  - Official [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (`1fb4134b`) BF16 reference, verified at `KL = 0.0000` / `100.00%` top-1 against dual independent expert unpackers (`scripts/02_check_unpack.py`).
+  - [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) BF16 reference (primary quality target for V2 Liberated).
 - **Scorer:** Exact full-vocabulary float64 `top_and_kld.score_shifted_f64.v1` contract (`scripts/09_eval_float64_kl.py`, adapted from [`vcruz305/Top-and-KLD`](https://github.com/vcruz305/Top-and-KLD) commit `739166b`):
   - Raw logits upcast to `float64` across all `200,058` unpadded vocabulary tokens (`prefill_chunk = 2048`).
-  - Same-row metrics across all `L` positions: mean KL (`KL(P_teacher || Q_student)` in nats), KL `p50`/`p95`/`p99`, total variation distance, top-1 agreement, and top-5 agreement (reference argmax inside candidate top-5).
+  - Same-row metrics across all `L` positions: mean KL (`KL(P_teacher || Q_student)` in nats), total variation distance, top-1 agreement, and top-5 agreement (reference argmax inside candidate top-5).
   - Shifted next-token metrics across `0..L-2` against `ids[1:]`: teacher/student NLL, perplexity (`exp(NLL)`), top-1 accuracy, and exact two-sided McNemar test.
 - **Evaluation corpus (`229,376` total tokens, `0%` overlap with any calibration, healing, or drafter training split):**
-  1. **Standard 6-Domain (`48 × 2,048` = `98,304` tokens):** `chat` (12 rows), `code` (12), `wiki` (9), `multilingual` (6), `tools` (6), `self` (3). Pinned manifest SHA-256: `51b7b6f870c011eaecbe497d5cb2ff91314066cfa761b992a5959bdec75c7596`.
-  2. **Medium Agentic (`4 × 8,192` = `32,768` tokens):** 4 strictly held-out multi-file repository engineering trajectories (~7K codebase context + 1K completion).
-  3. **Long Agentic (`2 × 16,384 + 2 × 32,768` = `98,304` tokens):** 4 completely unseen 16K/32K multi-file engineering trajectories. Pinned rows SHA-256: `3a4fc712caef3e598b9f7feae686c08b6d187535d266c4b12401c82a260db196`.
-- **Loader parity note:** `Inkling-2-Mini-EXL3` loads all `646` real baked dense LLM tensors (`146` dequantized Block-FP8 + `500` BF16/FP32) plus all `24` EXL3 expert layers (`--candidate-kind design-b`).
+  1. **Standard 6-Domain (`48 x 2,048` = `98,304` tokens):** `chat` (12 rows), `code` (12), `wiki` (9), `multilingual` (6), `tools` (6), `self` (3). Pinned manifest SHA-256: `51b7b6f870c011eaecbe497d5cb2ff91314066cfa761b992a5959bdec75c7596`.
+  2. **Medium Agentic (`4 x 8,192` = `32,768` tokens):** 4 strictly held-out multi-file repository engineering trajectories (~7K codebase context + 1K completion).
+  3. **Long Agentic (`2 x 16,384 + 2 x 32,768` = `98,304` tokens):** 4 completely unseen 16K/32K multi-file engineering trajectories. Pinned rows SHA-256: `3a4fc712caef3e598b9f7feae686c08b6d187535d266c4b12401c82a260db196`.
+- **Loader parity note:** V2 packs load `EXL3-K4 mcg` decoded embeddings, all `145` exact `128x128` Block-FP8 LLM dense tensors, all `500` BF16/FP32 dense tensors, and all `24` EXL3 expert layers (`--candidate-kind design-b`).
 
-### Verified Float64 Quality vs Official `thinkingmachines/Inkling-2-Mini` (`229,376` Tokens Total)
+### V2 Base Quality vs Official `thinkingmachines/Inkling-2-Mini` (`229,376` Tokens Total)
 
-Two-stage KL healing reduced this build's standard 6-domain KLD by `15.4%` (`0.0698` -> `0.0591`, student perplexity `4.764` vs official `4.773`) and 8-domain weighted KLD from `0.1172` to `0.1115` (student perplexity `3.393` vs official `3.463`) while preserving `24/24` hoisted rotation fusion in a **`10.10 GB` (`9.41 GiB`) all-in footprint** (`9.65 GB` trunk + `0.45 GB` bundled NVFP4 DFlash2 & `32K` shortlist, vs `20.19 GB` official release / `21.18 GB` with external DFlash2).
+Reinvesting `531.7 MB` of zero-bandwidth savings into `K=3` on all 12 non-looped `down_proj` layers plus mixed-length (`1K/4K/8K`) KL healing cut Standard 6-Domain KLD by `-11.9%` vs V1 (`0.0591 -> 0.0520`), Agentic `131K` KLD by `-6.2%` (`0.1508 -> 0.1413`), and Full 8-Domain KLD by `-7.5%` (`0.1115 -> 0.1031`) while shrinking the all-in footprint from `10.10 GB` to **`10.08 GB` (`9.39 GiB`)** (`2.10x` smaller than official `20.19 GB` + `0.99 GB` DFlash2).
 
-| Split | Tokens | KLD | Top-1 | Top-5 |
-|---|---:|---:|---:|---:|
-| **Standard 6-Domain (`48 × 2K`)** | `98,304` | **0.0591** | **92.58%** | **99.49%** |
-| **Agentic Medium (`4 × 8K`)** | `32,768` | **0.0401** | **94.46%** | **99.70%** |
-| **Agentic Long (`2 × 16K + 2 × 32K`)** | `98,304` | **0.1877** | **92.27%** | **98.70%** |
-| **Full 8-Domain Token-Weighted** | **`229,376`** | **0.1115** | **92.71%** | **99.18%** |
+| Split | Tokens | V1 KLD | V2 Base KLD | V2 Top-1 | V2 Top-5 |
+|---|---:|---:|---:|---:|---:|
+| **Standard 6-Domain (`48 x 2K`)** | `98,304` | `0.0591` | **`0.0520`** (`-11.9%`) | **`93.42%`** | **`99.52%`** |
+| **Agentic Medium (`4 x 8K`)** | `32,768` | `0.0401` | **`0.0391`** | **`94.53%`** | **`99.66%`** |
+| **Agentic Long (`2 x 16K + 2 x 32K`)** | `98,304` | `0.1877` | **`0.1754`** | **`92.88%`** | **`98.88%`** |
+| **Agentic Pooled (`8K / 16K / 32K`)** | `131,072` | `0.1508` | **`0.1413`** (`-6.2%`) | **`93.30%`** | **`99.07%`** |
+| **Full 8-Domain Token-Weighted** | **`229,376`** | `0.1115` | **`0.1031`** (`-7.5%`) | **`93.35%`** | **`99.26%`** |
 
-### Per-Domain Breakdown (All 8 Domains, `229,376` Tokens)
+*Exact 6-decimal float64 KLD: `0.052042` Standard 6-Domain (`98,304` tok), `0.141341` Agentic 131K (`131,072` tok), `0.103070` Full 8-Domain (`229,376` tok). Student perplexity: `4.789` Standard 6-Domain (official `4.773`), `2.662` Agentic 131K (official `2.722`), `3.424` Full 8-Domain (official `3.463`).*
+
+#### V2 Base Per-Domain Breakdown (All 8 Domains, `229,376` Tokens)
 
 | Domain | Rows / Tokens | KLD | Top-1 | Top-5 |
 |---|---:|---:|---:|---:|
-| **tools** | `6` / `12,288` | **0.0173** | **95.89%** | **99.96%** |
-| **agentic_8k** | `4` / `32,768` | **0.0401** | **94.46%** | **99.70%** |
-| **wiki** | `9` / `18,432` | **0.0456** | **91.59%** | **99.64%** |
-| **code** | `12` / `24,576` | **0.0504** | **95.94%** | **99.65%** |
-| **multilingual** | `6` / `12,288` | **0.0655** | **88.96%** | **99.62%** |
-| **chat** | `12` / `24,576` | **0.0776** | **91.43%** | **99.18%** |
-| **self** | `3` / `6,144` | **0.1301** | **87.24%** | **98.40%** |
-| **agentic_long (16K/32K)** | `4` / `98,304` | **0.1877** | **92.27%** | **98.70%** |
+| **Tools** | `6` / `12,288` | **`0.0127`** | **`96.76%`** | **`99.98%`** |
+| **Wiki** | `9` / `18,432` | **`0.0331`** | **`92.83%`** | **`99.78%`** |
+| **Agentic Medium (`8K`)** | `4` / `32,768` | **`0.0391`** | **`94.53%`** | **`99.66%`** |
+| **Multilingual** | `6` / `12,288` | **`0.0472`** | **`90.68%`** | **`99.72%`** |
+| **Code** | `12` / `24,576` | **`0.0500`** | **`96.09%`** | **`99.60%`** |
+| **Chat** | `12` / `24,576` | **`0.0714`** | **`92.28%`** | **`99.20%`** |
+| **Self / Identity** | `3` / `6,144` | **`0.1281`** | **`87.87%`** | **`98.44%`** |
+| **Agentic Long (`16K / 32K`)** | `4` / `98,304` | **`0.1754`** | **`92.88%`** | **`98.88%`** |
+
+### V2 Liberated Quality & Behavioral Qualification (`grant-ai/Inkling-2-Mini-EXL3-Liberated`)
+
+Primary quality reference is [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) BF16 (`0.053238` KLD, `-16.6%` vs V1 Liberated `0.0639`; student perplexity `4.813` vs `4.888` BF16-Derisked):
+
+| Comparison (`98,304` Std 6-Domain Tokens) | KLD | Top-1 | Top-5 |
+|---|---:|---:|---:|
+| **V2 Liberated EXL3 vs BF16-Derisked** *(primary)* | **`0.0532`** | **`92.75%`** | **`99.60%`** |
+| V2 Base EXL3 vs Official BF16 *(quant control)* | `0.0520` | `93.42%` | `99.52%` |
+| BF16-Derisked vs Official BF16 *(BF16 edit ref)* | `0.0496` | `93.89%` | `99.48%` |
+| V2 Liberated EXL3 vs Official BF16 *(quant + edit)* | `0.0702` | `91.87%` | `99.31%` |
+
+- **V2 Liberated per-domain vs BF16-Derisked (`98,304` tok):** Tools `0.0158` (`96.02%` / `99.98%`), Wiki `0.0366` (`92.12%` / `99.72%`), Code `0.0439` (`95.86%` / `99.70%`), Multilingual `0.0523` (`89.94%` / `99.66%`), Chat `0.0733` (`91.47%` / `99.41%`), Self `0.1367` (`86.34%` / `98.68%`).
+- **V2 Liberated Agentic `131K` vs Official BF16:** Agentic Medium (`4 x 8K`) `0.0421` (`93.94%` / `99.69%`), Agentic Long (`16K/32K`) `0.2031` (`92.26%` / `98.82%`), Agentic Pooled (`131K`) `0.1628` (`92.68%` / `99.03%`, student PPL `2.579` vs official `2.722`), Full 8-Domain (`229K`) `0.1231` (`92.33%` / `99.15%`, student PPL `3.369` vs official `3.463`).
+- **Live Metal behavioral qualification (`tensorfold-native`, bundled `DFlash2 r4`, greedy, thinking ON `reasoning_effort=high`, `max_tokens=512`):** Hard32 refusals **`0/32` (`0.0%`)**, Safe false refusals **`0/32` (`0.0%`)**, Smoke-50 refusals **`2/50` (`4.0%`)**, Capability **`4/4`**, live `--vision` **`PASS`** (`2/2` bit-exact vs plain, `204.2 tok/s`, `2.54x`), `24/24` shared `suh` confirmed.
 
 ---
 
 ## 2. Clean-Box Apple Silicon Performance Protocol
 
-All speed measurements run on a dedicated **Apple M5 Ultra (64-core GPU)** serving the checkpoint directly with [`grantoverton/TensorFold-pr`](https://github.com/grantoverton/TensorFold-pr/tree/inkling2-exl3) (`inkling2-exl3`, upstream PR [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610)).
+All speed measurements run on a dedicated **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** serving the checkpoint directly with [`grantoverton/TensorFold-pr`](https://github.com/grantoverton/TensorFold-pr/tree/inkling2-exl3) at commit **`162aebdd3`** (upstream PRs [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610) + [`#5791`](https://github.com/ashhart/TensorFold/pull/5791)) under `env -i` (**zero `TF_*` environment variables**).
 
 ### Clean-Box Isolation Checklist
 
 Before any timed arm is trusted:
 
-1. **Exclusive GPU lock:** Only one inference server runs during the benchmark; no background compiles (`zig`, `cargo`, `xcodebuild`), media transcodes, or competing ML workloads.
-2. **CPU & thermal hygiene:** Sample system 1-minute load average at cell start and end (`loadavg` logged per cell) and discard any run with foreign CPU contention (`> 0%` foreign GPU/build activity).
-3. **Same-session A/B/A bracketing:** Every comparison runs control arms before and after candidate arms (`A1 -> B1 -> B2 -> A2`) using the same binary whenever comparing feature flags, checking drift between `A1` and `A2`.
-4. **Exactness proof (`12/12` `token_sha`):** Greedy decode (`temperature = 0`) hashes every output token sequence across all 3 domains × 4 concurrencies; every lossless speculative or kernel optimization must produce `12/12` bit-identical output hashes against `"draft": false` / control.
-5. **Identity invariant (`identity_ok`):** Aggregate batch throughput must never exceed the sum of per-stream throughputs (`agg <= sum(per_stream)`), and retry count must be `0`.
+1. **Exclusive GPU lock:** Only one inference server runs during the benchmark; no competing ML workloads, media transcodes, or heavy builds.
+2. **Same-session A/B/A bracketing:** Every comparison runs control arms before and after candidate arms (`A1 -> B1 -> B2 -> A2`) using the same binary whenever comparing feature flags, checking drift between `A1` and `A2`.
+3. **0-ULP Exactness proof:** Greedy decode (`temperature = 0`) hashes every output token sequence across every domain and concurrency; every lossless speculative or kernel optimization must produce `0` unequal tokens against `--drafter none` and `10/10` exact parity across `default == default_cold == bare`.
+4. **Identity invariant (`identity_ok`):** Aggregate batch throughput must never exceed the sum of per-stream throughputs (`agg <= sum(per_stream)`), and retry count must be `0`.
 
 ### Decode Protocol (`think-high-v1`, `scripts/bench/decode_think.py`)
 
 - **Prompts:** 24 fixed prompts (`configs/decode-prompts.json`), 8 each across `code`, `prose`, and `chat`.
-- **Settings:** `reasoning_effort = "high"` (`0.9`, thinking ON), `max_tokens = 512`, `temperature = 0` (greedy) or `temperature = 1.0, top_p = 0.95` (sampled).
-- **Concurrencies:** `n ∈ {1, 2, 4, 8}` concurrent requests per batch, `8` total requests per `(domain, n)` cell.
+- **Settings:** `reasoning_effort = "high"` (`0.9`, thinking ON), `max_tokens = 512`, `temperature = 0` (greedy).
+- **Concurrencies:** `n in {1, 2, 4, 8}` concurrent requests per batch, `8` total requests per `(domain, n)` cell.
 - **Aggregation (`scripts/bench/pool_decode_think.py`):** Per-stream `tok/s` = median over all requests; aggregate `tok/s` = total completion tokens divided by summed batch wall time.
 
-### Cold Prefill Protocol (`real-text-v1`, `scripts/bench/prefill_real.py`)
+### Cold Prefill Protocol (`--prompt-cache-gib 0`, `cached_tokens = 0`)
 
-- **Prompts:** Real repository prose and source code (never random tokens, which under-route MoE experts and misstate prefill cost) sliced to `2K` (`~2,278` tok), `8K` (`~11,524` tok), and `32K` (`~35,660` tok).
-- **Cold cache:** `--prompt-cache-gib 0` with unique per-request prefixes; `6/6` bit-exact prompt hashes required across arms.
-
-### Long-Context & Optional FP8 Global KV Protocol (`0.5K..64K` & `76.8K` Needle)
-
-- Measures steady greedy and creative sampled decode across `0.5K` (`719` tok) through `64K` (`81,373` tok), cold prefill throughput, and `76,790`-token needle-in-a-haystack retrieval on both default BF16 KV and opt-in `TF_INK_GLOBAL_KV_FP8=1`.
+- **Prompts:** Real repository prose and source code (never random tokens, which under-route MoE experts and misstate prefill cost) at `2K` (`2,048` / `2,571` tok), `8K` (`8,192` tok), `32K` (`32,768` tok), `64K` (`65,536` tok), and `76.8K` (`76,884` tok) needle-in-a-haystack.
+- **Cold cache:** `--prompt-cache-gib 0` with `5/5` bit-exact prompt hashes required across arms.
 
 ---
 
-## 3. Verified Apple M5 Ultra (64-Core) Throughput
+## 3. Verified Apple M5 Ultra (64-Core) V2 Throughput (`162aebdd3`)
 
-Measured on an isolated Apple M5 Ultra (64-core GPU) running [`grantoverton/TensorFold-pr`](https://github.com/grantoverton/TensorFold-pr/tree/inkling2-exl3) (`inkling2-exl3`) with **zero `TF_*` environment variables** (fast-path profile active automatically).
+Measured live on an **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** running `tensorfold-native` (`162aebdd3`, PRs `#5610` + `#5791`) with **zero `TF_*` environment variables**, native exact `128x128` Block-FP8 on Metal 4 NAX, `24/24` shared `suh` hoist, and bundled `297.7 MB` `NVFP4-4/6` `DFlash2 r4` (`9.72 GiB` text-only RSS, `10.48 GiB` with `--vision`, `0` unequal tokens vs `--drafter none` across every tested cell).
 
-### Decode Throughput (`think-high-v1`, Greedy, `max_tokens = 512`, `24 / 24` Exact `token_sha` vs `--drafter none`)
+### V2 Base Thinking-ON Decode (`T=0.0`, `max_tokens=512`, `n=1..8` Concurrent Streams)
 
-*`n=1` reports pure decode speed (excluding prompt prefill TTFT); `n=2, 4, 8` report multi-stream system aggregate throughput (`total output tokens / batch wall time`).*
-
-**Single-Stream Decode (`n=1`) & Multi-Stream Aggregate (`n=2..8`, `tok/s`, Thinking ON):**
-
-| Domain | `n=1` | `n=2` | `n=4` | `n=8` | Speculative Speedup (`n=1` vs `--drafter none`) |
+| Domain | `n=1` (`tok/s`) | `n=2` Agg | `n=4` Agg | `n=8` Agg | `n=1` `tok/rnd` |
 |---|---:|---:|---:|---:|---:|
-| **Code** | **259.8** | **365.4** | **500.7** | **692.7** | **2.53x** (`8/8` exact) |
-| **Prose** | **156.5** | **225.7** | **341.1** | **510.4** | **1.72x** (`8/8` exact) |
-| **Chat** | **154.3** | **223.3** | **331.8** | **489.5** | **1.71x** (`8/8` exact) |
-| **Pooled (All Domains)** | **182.7** | **257.0** | **382.2** | **556.3** | **1.92x** (`24/24` exact) |
+| **Code** | **251.7** | **343.2** | **483.9** | **667.3** | `4.70` |
+| **Prose** | **170.6** | **221.6** | **343.5** | **518.5** | `3.15` |
+| **Chat** | **151.7** | **214.4** | **349.1** | **513.5** | `2.84` |
+| **Pooled (24-req)** | **184.2** | **250.5** | **385.5** | **561.4** | `3.43` |
 
-**Per-Stream Decode (`median tok/s` per user, excl. TTFT, Thinking ON):**
+### V2 Base Standard Concurrent Serve (`bench_concurrent.py`, `T=0.0`, `0` Unequal vs Plain)
 
-| Domain | `n=1` | `n=2` | `n=4` | `n=8` | Speculative Speedup (`n=1` vs `--drafter none`) |
-|---|---:|---:|---:|---:|---:|
-| **Code** | **259.8** (`5.03 t/r`) | **197.0** (`4.44 t/r`) | **143.4** (`4.39 t/r`) | **103.9** (`4.30 t/r`) | **2.53x** |
-| **Prose** | **156.5** (`3.04 t/r`) | **136.4** (`2.63 t/r`) | **108.1** (`2.53 t/r`) | **79.8** (`2.52 t/r`) | **1.72x** |
-| **Chat** | **154.3** (`2.84 t/r`) | **121.8** (`2.36 t/r`) | **96.5** (`2.33 t/r`) | **75.2** (`2.31 t/r`) | **1.71x** |
-| **Pooled (24-req median)** | **164.7** | **139.6** | **110.3** | **83.3** | **1.80x** |
+| Prompt | `S=1` (`tok/s`) | `S=4` Agg | `S=8` Agg | `S=8` Per-Stream |
+|---|---:|---:|---:|---:|
+| **Code** | **227.8** | **693.9** | **1,029.6** | `137.1` |
+| **Chat** | **206.0** | **739.3** | **1,213.4** | `151.8` |
 
-- **Lossless seeded Creative Sampled proof (`T = 1.0, top_p = 0.95, seed = 42`):** `3 / 3` bit-exact `token_sha` match (`code`, `prose`, `chat`) against `--drafter none` using keyed Gumbel-coupled stochastic DFlash2 drafting.
-- **Creative Sampled (`T = 1.0, top_p = 0.95`, Thinking ON; `n=1` pure decode, `n=2..8` aggregate):** Code `219.2 / 302.2 / 424.2 / 575.1`, Prose `142.0 / 217.0 / 313.2 / 497.2`, Chat `137.7 / 209.5 / 306.1 / 457.0`, **Pooled `161.2 / 234.4 / 341.5 / 506.0 tok/s`** (`n = 1, 2, 4, 8`).
-- **Greedy Thinking-OFF (`n=1` pure decode, `n=2..8` aggregate):** Code `249.8 / 305.8 / 418.9 / 577.0`, Prose `157.1 / 203.7 / 316.7 / 472.5`, Chat `153.9 / 227.0 / 325.9 / 475.3`, **Pooled `178.6 / 242.3 / 351.8 / 508.8 tok/s`** (`n = 1, 2, 4, 8`).
-- **`ddalcu/llmprobe v0.6.18 --bench-only --full` (`~882K` tokens, 85 requests):** Greedy **`2m 45s`** (TTFT `99 ms`, Prefill `6,007.5`, Unseen `6,017.6`, Decode `166.9`, Speculative `251.5 / 141.7` at `4.82 t/step`); Creative **`3m 04s`** (TTFT `101 ms`, Prefill `6,056.7`, Unseen `6,127.8`, Decode `163.7`, Speculative `239.6 / 133.9` at `4.63 t/step`).
+### V2 Base Cold Prefill (`--prompt-cache-gib 0`, `cached_tokens = 0`) & Live `--vision`
 
-### Cold Prefill Throughput (`--prompt-cache-gib 0`, Zero Cache)
+| Benchmark | Prompt / Mode | Cold Prefill (`tok/s`) | Decode (`tok/s`) | Verification |
+|---|---|---:|---:|---|
+| **Cold Prefill `2K`** | `2,048` tok | **5,462** (`6,001` @ `2,571`) | `181.1` | `5/5` bit-exact |
+| **Cold Prefill `8K`** | `8,192` tok | **6,214** | `121.1` | `5/5` bit-exact |
+| **Cold Prefill `32K`** | `32,768` tok | **5,708** | `90.7` | `5/5` bit-exact |
+| **Cold Prefill `64K`** | `65,536` tok | **5,015** | `89.3` | `5/5` bit-exact |
+| **Needle `76.8K`** | `76,884` tok | **4,661** | **138.9** | Exact needle `PASS` |
+| **Live `--vision`** | `140` NVFP4 linears (`T=0.0` / `T=0.8`) | `0.45s` / `0.49s` | **206.9** / **160.9** (`2.42x` / `1.95x`) | `2/2` bit-exact vs plain |
 
-| Prompt Length | Actual Tokens | Cold Prefill (`tok/s`) |
-|---|---:|---:|
-| **2K** | `2,278` | **6,030.9** (`6,029.6` SSE) |
-| **8K** | `11,524` | **6,297.9** |
-| **32K** | `35,660` | **5,727.7** (`5,618.9` canon) |
+### V2 Liberated Throughput Summary (`162aebdd3`, Zero `TF_*` Env Vars)
 
-### Long-Context Verification (`0.5K..64K` & `76.8K` Needle)
-
-- **BF16 KV (default, zero env vars):** `0.5K` `168.2` (creative `201.0`), `4K` `140.3` (`169.6`), `8K` `142.1` (`135.2`), `16K` `147.2` (`125.5`), `32K` `117.7` (`123.4`), `64K` (`81,373` tok) **`103.5`** (`109.2` tok/s). `76,790`-token needle: **`PASSED`** at **`149.3 tok/s`** decode / `4,797.1 tok/s` prefill.
-- **Opt-in FP8 Global KV (`TF_INK_GLOBAL_KV_FP8=1`):** `76,790`-token needle **`PASSED`** at `125.6 tok/s` decode / `4,427.3 tok/s` prefill while cutting global KV cache memory in half.
+| Benchmark | `n=1` / `S=1` | `n=2` | `n=4` / `S=4` | `n=8` / `S=8` | Notes |
+|---|---:|---:|---:|---:|---|
+| **Thinking-ON Code** | **259.3** | **342.6** | **489.0** | **702.8** | `4.85 tok/rnd` at `n=1` |
+| **Thinking-ON Prose** | **162.4** | **211.4** | **332.6** | **498.1** | `2.99 tok/rnd` at `n=1` |
+| **Thinking-ON Chat** | **162.7** | **225.2** | **347.4** | **475.8** | `3.01 tok/rnd` at `n=1` |
+| **Thinking-ON Pooled** | **188.3** | **251.7** | **382.7** | **548.6** | `3.49 tok/rnd` at `n=1` |
+| **Concurrent Code (`S=1/4/8`)** | **207.0** | - | **682.4** (`736.1` steady) | **1,028.4** (`1,182.0` steady) | `0` unequal vs plain |
+| **Concurrent Chat (`S=1/4/8`)** | **168.7** | - | **588.5** (`577.2` steady) | **996.4** (`973.7` steady) | `0` unequal vs plain |
+| **Cold Prefill (`2K / 8K / 32K`)** | **5,484** (`2K`) | - | **6,208** (`8K`) | **5,712** (`32K`) | `5/5` bit-exact per length |
+| **Live `--vision` (`T=0.0` / `T=0.8`)** | **204.2** (`2.54x`) | - | **171.1** (`2.18x`) | - | `2/2` bit-exact vs plain |

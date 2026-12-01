@@ -5,7 +5,7 @@ self-contained EXL3 pack:
 
 * every routed expert projection becomes an EXL3 layer with per-expert keys
   ``model.llm.layers.{L}.mlp.experts.{e}.{gate_proj,up_proj,down_proj}``
-  (``.trellis`` I16, ``.suh``/``.svh`` F16, ``.mcg``/``.mul1`` I32 marker) — the
+  (``.trellis`` I16, ``.suh``/``.svh`` F16, ``.mcg``/``.mul1`` I32 marker) - the
   layout the 0xSero inkling2-exl3 exllamav3 overlay and TensorFold-style loaders
   read;
 * all non-expert tensors are copied verbatim (dtype preserved: BF16 stays BF16,
@@ -25,7 +25,7 @@ Quantization path (per layer, per projection kind):
    diagonal of tiles (same recipe as PonyExl3's direct driver).
 3. The captured public Hessian is pushed into the inner domain analytically:
    ``H_inner = F @ diag(suh) @ H_pub @ diag(suh) @ F`` with ``F`` the
-   block-diagonal 128-point Hadamard — no activations are re-captured.
+   block-diagonal 128-point Hadamard - no activations are re-captured.
 4. ``prepare_hessian_for_ldl`` + ``block_ldl`` give the shared LDL factor; one
    ``ldlq_inner_matrix`` call per (layer, projection, K-group) quantizes the
    experts at once (LDLQ error feedback is column-local, so each call is
@@ -34,7 +34,7 @@ Quantization path (per layer, per projection kind):
    uniform half-integer K (mul1 codebook, ``.mul1`` marker), ``--k-cycle
    4,3`` alternates integer K per expert, and ``--k-map map.json`` assigns an
    arbitrary per-(layer,proj) schedule (uniform K, cycle string, or explicit
-   128-expert list per ``"L:proj"`` key) — the granularity
+   128-expert list per ``"L:proj"`` key) - the granularity
    ``scripts/sensitivity_map.py`` allocations emit. The loader infers each
    module's K from its trellis packed_size and its codebook from the marker
    tensor, so mixed int/frac packs need no format change.
@@ -93,7 +93,7 @@ def _parse_k(k) -> tuple[int, int]:
 def norm_k(k) -> int | float:
     """Normalize a trellis K: integral floats -> int; half-integers stay float.
 
-    Validates through ``ponyexl3.ref.trellis.parse_k`` — integer K in [1,8],
+    Validates through ``ponyexl3.ref.trellis.parse_k`` - integer K in [1,8],
     fractional K restricted to exact half-integers (K = KA + 0.5, KA in
     [1,7]).
     """
@@ -143,7 +143,7 @@ def cb_marker_for_k(k, codebook: str | None = None):
 def expert_k_schedule(spec: str | None) -> list[int | float]:
     """Per-expert trellis K schedule from a cycle spec.
 
-    ``spec`` is a comma list of K values cycled over the expert index —
+    ``spec`` is a comma list of K values cycled over the expert index  - 
     integers and half-integers allowed, e.g. ``"4,3"`` gives experts
     0,2,4,... K=4 and 1,3,5,... K=3 (~3.5 bpw mix) and ``"4,3.5"`` mixes
     integer and fractional K. ``None`` or ``"4"`` reproduces uniform K.
@@ -214,11 +214,11 @@ def load_k_map(path: str, alloc: str | None = None) -> dict[str, list[int | floa
 
     Keys: ``"L:proj"`` (e.g. ``"17:gate_proj"``), ``"L:*"`` or bare ``"L"``
     (every projection of layer L), ``"*"`` (default for everything).
-    Values: uniform K number, cycle string, or 128-list — or a
+    Values: uniform K number, cycle string, or 128-list - or a
     sensitivity-map allocation entry (``{"expert_k": [...]}`` /
     ``{"k_cycle": "4,3"}``). The file may nest allocations under ``"units"``
     (``"L:proj"`` keys) and ``"layers"`` (``"L"`` keys) at top level, or under
-    ``"allocations.<name>.units"`` / ``".layers"`` (sensitivity_map.py output —
+    ``"allocations.<name>.units"`` / ``".layers"`` (sensitivity_map.py output  - 
     select one with ``alloc`` or a ``path.json#ALLOC`` fragment).
     """
     fpath, _, frag = path.partition("#")
@@ -256,7 +256,7 @@ def load_k_map(path: str, alloc: str | None = None) -> dict[str, list[int | floa
         if key in ("units", "layers"):
             continue
         # top-level keys must look like K-map keys: "*", a layer number
-        # ("17"/"017"), or "L:proj"/"L:*" — skip allocation metadata
+        # ("17"/"017"), or "L:proj"/"L:*" - skip allocation metadata
         # (target_bpw, note, k_range, ...) which is not a schedule
         if not (key == "*" or key.isdigit()
                 or (":" in key and (
@@ -267,7 +267,7 @@ def load_k_map(path: str, alloc: str | None = None) -> dict[str, list[int | floa
 
     out: dict[str, list[int | float]] = {}
     for key, spec in flat.items():
-        # normalize keys to "L:proj" / "L:*" / "L" / "*" — layer numbers may
+        # normalize keys to "L:proj" / "L:*" / "L" / "*" - layer numbers may
         # arrive zero-padded ("00:gate_proj") from sensitivity-map output
         if ":" in key:
             lpart, ppart = key.split(":", 1)
@@ -652,7 +652,7 @@ def _hf_download_revision(model_dir: str) -> str | None:
 
     ``huggingface_hub`` snapshot downloads leave
     ``<model_dir>/.cache/huggingface/download/<file>.metadata`` whose first
-    line is the commit sha — the ground truth for what is on disk (hub ``main``
+    line is the commit sha - the ground truth for what is on disk (hub ``main``
     may have moved since). Returns the most common first-line sha, or None.
     """
     from collections import Counter
@@ -806,7 +806,7 @@ _MCG_TO_MUL1 = 0.93                # measured mcg/mul1 rel-RMS ratio ~0.93
 def gate_reference_rms(k, cb_name: str) -> float | None:
     """Direct-encode r(K) for a codebook; interpolated between table Ks.
 
-    ``cb_name`` is "mcg"/"mul1"/"default" (default treated as mul1 — no probe
+    ``cb_name`` is "mcg"/"mul1"/"default" (default treated as mul1 - no probe
     data exists for it). Returns ``None`` outside the measured K range
     [1.5, 5].
     """
@@ -865,7 +865,7 @@ def quality_gate_layer(tensors: dict, mats: dict, h_layer: dict,
       * Hessian ``proxy_rel_rms`` within ``slack`` x the calibrated r(K)
         expectation for that expert's K and codebook.
 
-    Raises :class:`GateError` on any failure — the caller must not mark the
+    Raises :class:`GateError` on any failure - the caller must not mark the
     layer done (and, since the gate runs before the shard write, nothing is
     persisted either).
     """
@@ -1115,12 +1115,12 @@ def quantize_layer(model_dir: str, hessians: dict, layer: int, pack_dir: Path,
         if stored_cfg is None:
             raise SystemExit(
                 f"layer {layer:02d}: marked done but has no build record "
-                f"(pre-#34 pack-state); cannot verify config match — "
+                f"(pre-#34 pack-state); cannot verify config match - "
                 f"rerun with --force to rebuild it")
         diffs = _config_diffs(stored_cfg, config)
         if diffs:
             raise SystemExit(
-                f"layer {layer:02d}: refusing to resume — build config "
+                f"layer {layer:02d}: refusing to resume - build config "
                 f"mismatch vs pack-state record:\n  " + "\n  ".join(diffs)
                 + "\nrerun with --force to rebuild anyway")
         print(f"layer {layer:02d}: already done (config match), skipping",
@@ -1141,7 +1141,7 @@ def quantize_layer(model_dir: str, hessians: dict, layer: int, pack_dir: Path,
     det_report = None
     if determinism_check:
         # rebuild the whole layer a second time and compare every tensor's
-        # sha256 — catches Metal-search / pipeline nondeterminism (issue #34)
+        # sha256 - catches Metal-search / pipeline nondeterminism (issue #34)
         tensors2, proj_stats2 = _build_layer_tensors(
             model_dir, mats, h_layer, layer, ks_by_proj,
             seed=seed, g_scale=g_scale, compute_proxy=compute_proxy,
@@ -1435,7 +1435,7 @@ def copy_dense_tensors(model_dir: str, pack_dir: Path, *, shard_bytes: int = 3_5
         raise SystemExit(
             f"copy-dense: shard_bytes changed "
             f"({dense_st.get('shard_bytes')} -> {shard_bytes}); existing dense "
-            f"shards were packed differently — resolve manually")
+            f"shards were packed differently - resolve manually")
     dense_st["shard_bytes"] = shard_bytes
     done = set(dense_st.get("shards_done", []))
 
@@ -1458,7 +1458,7 @@ def copy_dense_tensors(model_dir: str, pack_dir: Path, *, shard_bytes: int = 3_5
                 continue
             raise SystemExit(
                 f"copy-dense: {fname} exists but does not match the expected "
-                f"tensor set — refusing to overwrite; remove it manually to "
+                f"tensor set - refusing to overwrite; remove it manually to "
                 f"rebuild the dense shards")
         cur = {}
         cur_bytes = 0
@@ -1483,7 +1483,7 @@ def verify_dense_coverage(model_dir: str, pack_dir: Path,
                           shard_bytes: int = 3_500_000_000) -> dict:
     """Full name check: every planned dense tensor must exist in a dense shard.
 
-    Raises :class:`SystemExit` on any mismatch — ``dense_done`` must only be
+    Raises :class:`SystemExit` on any mismatch - ``dense_done`` must only be
     set after this passes (issue #34).
     """
     model_dir = Path(model_dir)
@@ -1505,7 +1505,7 @@ def verify_dense_coverage(model_dir: str, pack_dir: Path,
     extra = set(have) - expected
     if missing or extra:
         raise SystemExit(
-            f"copy-dense: coverage mismatch — missing {sorted(missing)[:5]} "
+            f"copy-dense: coverage mismatch - missing {sorted(missing)[:5]} "
             f"({len(missing)}), unexpected {sorted(extra)[:5]} ({len(extra)})")
     return {"dense_tensors": len(have), "shards": len(plan)}
 
@@ -1545,7 +1545,7 @@ def _write_safetensors_raw(path: Path, tensors: dict[str, tuple[str, list, bytes
     """Write a safetensors file from raw tensor bytes.
 
     ``tensors`` maps name -> (dtype, shape, raw_bytes). Byte-exact copy of the
-    source encoding — no dtype library involved, so BF16/F8/U8 all pass
+    source encoding - no dtype library involved, so BF16/F8/U8 all pass
     through untouched.
     """
     import struct
@@ -1578,7 +1578,7 @@ def finalize_pack(model_dir: str, pack_dir: Path, *,
 
     Scans every ``*.safetensors`` shard in the pack, builds the weight map and
     tensor_storage entries (exl3 entries for ``*.trellis``-bearing module keys,
-    plain entries for everything else — mirroring PonyExl3's writer).
+    plain entries for everything else - mirroring PonyExl3's writer).
 
     ``bits`` is the nominal bpw written to quantization_config/config.json;
     ``None`` uses the uniform ``K``. Per-module ``bits_per_weight`` is always

@@ -1,208 +1,199 @@
-# Method: Building `Inkling-2-Mini-EXL3` (`2.49 bpw` All-In Pack)
+# Method: Building `Inkling-2-Mini-EXL3` V2 (`2.67 bpw`, `10.08 GB` All-In Pack)
 
-This document explains every step of the recipe that turns `thinkingmachines/Inkling-2-Mini` (`1fb4134b`) and `incoai/Inkling-2-Mini-DFlash2` into the `9.41 GiB` (`10.10 GB`) all-in checkpoint at [`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3), along with the design reasons and verification gates at each stage.
+This document explains every step of the V2 recipe that turns `thinkingmachines/Inkling-2-Mini` (`1fb4134b`) and `incoai/Inkling-2-Mini-DFlash2` into the `10.08 GB` (`9.39 GiB`) all-in checkpoints at **[`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3)** and **[`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated)**, along with the design reasons and fail-closed gates at each stage.
 
 ---
 
 ## Core Design Principles
 
-1. **Prove the measuring stick first.** Before scoring any quantized build, run two controls on the float64 evaluator: an exact lossless unpack (`KL = 0.0000`, `100.00%` top-1) and a deliberately noised copy. Calibration data and evaluation data are strictly disjoint with recorded SHA-256 manifests.
-2. **Co-design the quantization schedule with the Metal kernels.** A bit allocation that looks fractionally better in offline MSE can lose double-digit serving throughput if it forces mixed-codebook LUT lookups or disables input rotation hoisting. Every structural invariant below is checked automatically before shipping.
-3. **Gate every post-quantization step on real re-baked weights.** KL healing and DFlash2 QAT are never accepted from fake-quantized training metrics alone; the candidate is re-baked into actual on-disk OCP FP8, FP16 `suh`/`svh`, and ModelOpt NVFP4 bytes and re-scored end-to-end.
+1. **Prove the measuring stick first.** Before scoring any quantized build, run two controls on the float64 evaluator: an exact lossless unpack (`KL = 0.0000`, `100.00%` top-1) and a deliberately noised copy. Calibration data and evaluation data are strictly disjoint with recorded SHA-256 and 64-token n-gram overlap checks.
+2. **Reinvest zero-bandwidth bytes into decode-critical experts.** Embeddings (table lookup), vision encoder linears (one-shot image prefill), and DFlash2 candidate-selector codebooks sit off the per-token decode bandwidth roofline. Compressing those three components frees `531.7 MB` with zero decode latency penalty, paying for `K=3` on all 12 non-looped `down_proj` layers (`+509.6 MB`) while shrinking total disk size from `10.10 GB` (V1) to `10.08 GB` (V2).
+3. **Co-design the quantization schedule with the Metal kernels.** Every structural invariant (`9,216/9,216` single-codebook `mcg`, uniform integer `K` per `(layer, projection)` unit, `24/24` shared `gate_proj.suh` and `up_proj.suh`, exact `128x128` OCP Block-FP8 dense/unembed) is verified automatically before shipping.
+4. **Gate every post-quantization step on real re-baked bytes.** KL healing and `DFlash2 r4` QAT are never accepted from fake-quantized training metrics alone; every candidate is re-baked into actual on-disk OCP FP8, `EXL3-K4`, FP16 `suh`/`svh`, and ModelOpt `NVFP4-4/6` bytes and re-scored end-to-end.
 
 ---
 
-## Stage 1 — Pin the Source & Verify Lossless Unpack
+## Stage 1: Pin the Source & Verify Lossless Unpack
 
 ```bash
 python scripts/01_build_data.py --model-dir ./work/Inkling-2-Mini --out-dir ./work/data
 python scripts/02_check_unpack.py --model-dir ./work/Inkling-2-Mini --out ./work/unpack-check.json
 ```
 
-`thinkingmachines/Inkling-2-Mini` distributes routed MoE experts packed as NVFP4 (layers `0–19`) and MXFP8 (layers `20–23`). Because every downstream KL number measures divergence from this source checkpoint, `02_check_unpack.py` decodes sampled expert matrices through two independent decoders (MLX runtime `QuantizedSwitchLinear` and a pure-NumPy reference unpacker) and requires bit-identical float32 values (`0` mismatched bits across layers `{0, 10, 19, 20, 23}` and experts `{0, 63, 127}`).
+`thinkingmachines/Inkling-2-Mini` distributes routed MoE experts packed as NVFP4 (layers `0-19`) and MXFP8 (layers `20-23`). Because every downstream KL number measures divergence from this source checkpoint, `02_check_unpack.py` decodes sampled expert matrices through two independent decoders (MLX runtime `QuantizedSwitchLinear` and a pure-NumPy reference unpacker) and requires bit-identical float32 values (`0` mismatched bits across layers `{0, 10, 19, 20, 23}` and experts `{0, 63, 127}`).
 
 ---
 
-## Stage 2 — Loop-Visit-Aware Hessians & Per-Projection Bit Allocation
+## Stage 2: Loop-Visit-Aware Hessians & V2 `2.67 bpw` Bit Allocation
 
 ```bash
 python scripts/03_capture_hessians.py \
   --model-dir ./work/Inkling-2-Mini \
   --data ./work/data/calib \
   --out ./work/hessians/inkling2-layerwise.npz
-
-python scripts/04_sensitivity_alloc.py \
-  --target-bpw 2.50 \
-  --codebook mcg \
-  --out ./work/alloc-mcg-2.50bpw-perproj.json
 ```
 
-### Why loop-aware Hessians matter
+### Why loop-aware Hessians and `down_proj` priority matter
 
-Inkling-2-Mini uses a looped transformer architecture (`inkling2_loop`): 24 physical layers execute 48 layer applications per token because core layers `L06–L17` run three passes (`visits = 3`), while outer layers `L00–L05` and `L18–L23` run once (`visits = 1`). `03_capture_hessians.py` accumulates `H = X^T X` online across all 48 visits so core-layer curvature reflects all three passes, with separate `H_in` (router input shared by `gate_proj` and `up_proj`) and `H_dn` (post-SwiGLU activations feeding `down_proj`).
+Inkling-2-Mini uses a looped transformer architecture (`inkling2_loop`): 24 physical layers execute 48 layer applications per token because core layers `L06-L17` run three passes (`visits = 3`), while outer layers `L00-L05` and `L18-L23` run once (`visits = 1`). `03_capture_hessians.py` accumulates `H = X^T X` online across all 48 visits so core-layer curvature reflects all three passes, with separate `H_in` (router input shared by `gate_proj` and `up_proj`) and `H_dn` (post-SwiGLU activations feeding `down_proj`).
 
-### RMSNorm-invariant damage model & single-codebook `mcg` rule
-
-Early per-layer allocations using raw unnormalized Hessian trace (`visits * proxy_sse`) over-weighted layers with large activation scales and lost equal-bpw A/B tests against uniform packs (`R^2 = 0.769`, `LOOCV R^2 = 0.645` across 9 measured packs). Because RMSNorm makes downstream sensitivity invariant to layer input scale, replacing raw trace with an RMSNorm-invariant score:
+Under our RMSNorm-invariant damage model:
 
 ```text
 W(L, p) = visits(L) * rel_rms_k4(p)^2 * (sse_k4_per_visit(L, p) / median_sse(p))^0.05
 ```
 
-where `rel_rms_k4` is `0.0437` for `gate_proj`/`up_proj` and `0.0663` for `down_proj` (`2.30x` squared weight on `down_proj`), raised cross-pack correlation to `R^2 = 0.9939` (`LOOCV R^2 = 0.9900`, `6/6` exact pairwise rankings).
+`down_proj` carries `2.30x` higher squared sensitivity (`rel_rms_k4 = 0.0663` vs `0.0437` for `gate_proj`/`up_proj`), making the 12 non-looped `down_proj` layers (`L00-L05`, `L18-L23`) the highest-leverage quality upgrade once zero-BW budget is freed.
 
 Two hardware/codebook facts lock the schedule to **100% single-codebook `mcg` integer-K**:
 
 1. **`mcg` vs `mul1` distortion:** Direct EXL3 encode probes show `mul1` incurs `+15.7%` to `+33.0%` higher squared RMS error than `mcg` at equal integer `K`, and half-integer `K` (`2.5`, `3.5`) requires `mul1`.
-2. **TensorFold fast kernels:** Register-resident codebook decoding (`TF_INK_UNITS_CONST_CB=1`) requires one codebook across all `9,216` expert modules, and fast integer-K decode loops (`halves = 4, 6, 8`) require uniform integer `K` inside each `(layer, projection)` unit.
+2. **TensorFold fast kernels:** Register-resident codebook decoding requires one codebook across all `9,216` expert modules, and fast integer-K decode loops (`halves = 4, 6, 8`) require uniform integer `K` inside each `(layer, projection)` unit.
 
-### Exact Shipped Bit Schedule (`configs/alloc-mcg-2.50bpw-perproj.json`)
+### Exact Shipped V2 Bit Schedule (`configs/alloc-mcg-2.67bpw-v2-perproj.json`)
 
-Greedy allocation under the `2.50 bpw` budget produces **`2.4931 bpw` measured** (`mean_K = 2.4722` + `0.0208` `suh`/`svh`/marker overhead), `7.17 GiB` (`7,627,119,784` bytes), with `0` mixed-codebook or mixed-K units:
+Upgrading all 12 non-looped `down_proj` layers (`1,536` matrices) from `K=2` to `K=3` produces **`2.67 bpw` effective** (`2.6389` nominal trellis `mean_K` + `suh`/`svh`/marker overhead), `8.14 GB` (`7.58 GiB`, `8,136,903,976` B across 24 shards), with `0` mixed-codebook or mixed-K units:
 
 | Layer Range | Visits / Token | `gate_proj` | `up_proj` | `down_proj` | Expert Matrices |
 |---|---:|---:|---:|---:|---:|
-| `L00–L05` (outer entry) | `1` | `K=2` | `K=2` | `K=2` | `2,304` at `K=2` |
-| `L06` (loop core entry) | `3` | `K=2` | `K=2` | `K=3` | `256` at `K=2`, `128` at `K=3` |
-| `L07–L17` (loop core) | `3` | `K=3` | `K=3` | `K=3` | `4,224` at `K=3` |
-| `L18–L23` (outer exit) | `1` | `K=2` | `K=2` | `K=2` | `2,304` at `K=2` |
-| **Total (24 layers)** | **48 visits** | **mean `2.46`** | **mean `2.46`** | **mean `2.50`** | **`4,864` `K=2` + `4,352` `K=3` = `9,216` `mcg`** |
+| `L00-L05` (outer entry) | `1` | `K=2` | `K=2` | **`K=3`** | `1,536` at `K=2`, `768` at `K=3` |
+| `L06` (loop core entry) | `3` | `K=2` | `K=2` | **`K=3`** | `256` at `K=2`, `128` at `K=3` |
+| `L07-L17` (loop core) | `3` | **`K=3`** | **`K=3`** | **`K=3`** | `4,224` at `K=3` |
+| `L18-L23` (outer exit) | `1` | `K=2` | `K=2` | **`K=3`** | `1,536` at `K=2`, `768` at `K=3` |
+| **Total (24 layers)** | **48 visits** | **mean `2.46`** | **mean `2.46`** | **mean `3.00`** | **`3,328` `K=2` + `5,888` `K=3` = `9,216` `mcg`** |
 
 ---
 
-## Stage 3 — EXL3 Trellis Quantization
+## Stage 3: EXL3 Trellis Quantization
+
+Quantize from scratch with `configs/alloc-mcg-2.67bpw-v2-perproj.json`:
 
 ```bash
 python scripts/05_quantize_exl3.py \
   --model-dir ./work/Inkling-2-Mini \
   --hessians ./work/hessians/inkling2-layerwise.npz \
-  --k-map configs/alloc-mcg-2.50bpw-perproj.json \
+  --k-map configs/alloc-mcg-2.67bpw-v2-perproj.json \
   --codebook mcg \
-  --pack-dir ./work/packs/inkling2-exl3-raw
+  --pack-dir ./work/packs/inkling2-exl3-v2-raw
 ```
 
-For each `(layer, projection)`, `convert_inkling2.py` stacks all 128 experts into `[in_features, 128 * out_features]`, applies joint Hadamard regularization (`regularize_public_weight`) to derive a shared input scale/sign vector `suh` and per-expert output scales `svh`, searches global scale (`g_scale_gss`), maps the public Hessian into the Hadamard domain (`H_inner = F * diag(suh) * H_pub * diag(suh) * F`), computes block-LDL factors, and runs Metal LDLQ trellis search (`buf=256`, `fb=128`) with the `mcg` codebook (`0xCBAC1FED`). Every layer is decode-checked against the unpacked BF16 matrices before writing `exl3-layer-{00..23}.safetensors`.
+Or upgrade an existing V1 `2.50 bpw` pack incrementally by re-quantizing only the 12 non-looped `down_proj` units while keeping `gate_proj`/`up_proj` and `24/24` shared `suh` untouched:
+
+```bash
+python scripts/05b_upgrade_nl_down_proj_k3.py \
+  --model-dir ./work/Inkling-2-Mini \
+  --base-2p50-pack ./work/packs/inkling2-exl3-v1-raw \
+  --hessians ./work/hessians/inkling2-layerwise.npz \
+  --out-exl3-dir ./work/packs/inkling2-exl3-v2-raw
+```
+
+For each `(layer, projection)`, `convert_inkling2.py` stacks all 128 experts into `[in_features, 128 * out_features]`, applies joint Hadamard regularization (`regularize_public_weight`) to derive a shared input scale/sign vector `suh` and per-expert output scales `svh`, searches global scale (`g_scale_gss`), maps the public Hessian into the Hadamard domain (`H_inner = F * diag(suh) * H_pub * diag(suh) * F`), computes block-LDL factors, and runs Metal LDLQ trellis search (`buf=256`, `fb=128`) with the `mcg` codebook (`0xCBAC1FED`).
 
 ---
 
-## Stage 4 — Block-FP8 Dense Baking (Stage 2 Design B)
+## Stage 4: Exact `128x128` Block-FP8 Dense & V2 Zero-BW Reallocation (`-531.7 MB`)
 
 ```bash
 python scripts/07_bake_design_b.py \
-  --exl3-pack ./work/packs/inkling2-exl3-raw \
+  --exl3-pack ./work/packs/inkling2-exl3-v2-raw \
   --bf16-model ./work/Inkling-2-Mini \
-  --dflash2-src ./work/dflash2-r3 \
-  --dflash2-vocab ./work/dflash2-r3/df2-vocab-32k.u32 \
-  --out-dir ./work/packs/stage2-preheal
+  --dflash2-src ./work/dflash2-r4 \
+  --dflash2-vocab ./work/dflash2-r4/df2-vocab-32k.u32 \
+  --out-dir ./work/packs/v2-preheal
+
+python scripts/07b_bake_v2_zero_bw.py \
+  --pack-dir ./work/packs/v2-preheal \
+  --use-viterbi-gpu
 ```
 
-Leaving all dense weights in BF16 costs `3.77 GB` on disk and forces `~2.06 GiB` of redundant staging RAM at load time. Stage 2 Design B quantizes dense linears directly to OCP FP8 E4M3FN (`max_val = 448.0`, ties-to-even, zero NaN codes) with float32 `weight_scale_inv`:
+### Phase A Zero-BW Fidelity Gate Results
 
-- **Token embeddings (`model.llm.embed.weight`, `[201024, 2304]`):** **`1×128` row-wise FP8 E4M3FN** (`weight_scale_inv [201024, 18]`). Row-wise scaling isolates high-magnitude outlier tokens (`max_abs` up to `12.44`) so they never crush quantization dynamic range in neighboring vocabulary rows.
-- **Dense LLM & vision linears (`145` LLM + `140` vision = `285` modules):** **`128×128` Block-FP8 E4M3FN** covering all `24×6` attention projections (`wq_du`, `wk_dv`, `wv_dv`, `wr_du`, `gate_attn`, `wo_ud`), `model.llm.unembed.weight`, and `140` vision backbone linears.
-- **Kept untouched BF16/FP32 (`500` LLM tensors + vision non-linears):** RMSNorm weights, MoE routers (`mlp.gate.weight`/`.bias`), attention sink projections, short convolutions, loop gate controllers, `attn_res` queries, biases, `patch_embedding`, and `position_embedding`.
-- **Byte savings:** `3.772 GB` BF16 dense weights compress to `1.901 GB` FP8 + scales (`-1.871 GB` on disk, `-2.06 GiB` live RAM vs BF16 dense staging in TensorFold).
+Before committing V2's format, every zero-bandwidth compression choice was isolated on the V1 baseline (`std6 KLD = 0.059050`) and verified against TensorFold's Zig decoders (`0` differing bits across all cross-language contract fixtures):
+
+1. **Token embeddings (`model.llm.embed`, `[201024, 2304]`): `EXL3-K4 mcg` selected (`-245.6 MB`).**
+   - `EXL3-K4 mcg` (row-local FWHT-128, Metal Viterbi + GSS scalar folded into `svh`): **`23.44 dB` SQNR**, `delta_kl = +0.000762` (under the `+0.0010` gate), saving **`245.6 MB`** (`245,647,004` B).
+   - Rejected alternative `NVFP4-4/6` embed: `21.24 dB` SQNR, `delta_kl = +0.001275` (exceeded the `+0.0010` gate) and saved `28.5 MB` less (`217.1 MB`).
+2. **Dense LLM attention & `unembed` (`145` modules): Exact `128x128` OCP E4M3FN Block-FP8 kept untouched.**
+   - All `24 x 6` attention projections (`wq_du`, `wk_dv`, `wv_dv`, `wr_du`, `gate_attn`, `wo_ud`) and `model.llm.unembed.weight` remain exact `128x128` Block-FP8 (`weight_scale_inv` F32) for native Metal 4 NAX execution with FP32 accumulation. The `500` norms, routers, convs, attention sinks, loop controllers, and biases stay untouched BF16/FP32.
+3. **Vision encoder (`dense-00002.safetensors`): All `140` vision linears converted to `NVFP4-4/6` (`-138.1 MB`).**
+   - Four-Over-Six adaptive block scaling (`group = 16`, picking per-block max code `6.0` vs `4.0` to minimize block MSE) achieved `>= 21.16 dB` SQNR across all `140` vision projections (`text_delta_kl = 0.0`, live Metal `--vision` smoke `PASS`), shrinking `dense-00002.safetensors` from `321.0 MB` to `182.9 MB` (`-138.1 MB`).
+4. **DFlash2 candidate-selector codebooks: `NVFP4-4/6` selected (`-148.0 MB`), conv projections kept BF16.**
+   - 6-way holdout isolation across `1,892` blocks showed `NVFP4-4/6` codebooks (`21.21 / 21.19 dB` SQNR) slightly *outperformed* BF16 (`3.8108 -> 3.8203 tok/rnd`, `+0.0095`, `agentic-long 3.8028 -> 3.8160`), whereas quantizing the 10 `*_conv.kernel_projection.weight` tensors to NVFP4 lost `-0.0539 tok/rnd` (`3.8108 -> 3.7569`). Therefore V2 quantizes the `37` main linears and `2` codebooks to `NVFP4-4/6` while keeping all `10` conv kernel projections in BF16, shrinking `dflash2/model.safetensors` from `445.7 MB` (`r3`) to **`297.7 MB` (`r4`)**.
 
 ---
 
-## Stage 5 — End-to-End KL Healing & 24/24 Shared Rotation Scales (`suh` Mean Hoist)
+## Stage 5: Mixed-Length (`1K/4K/8K`) KL Healing & `24/24` Shared Rotation Scales
 
-### Two-stage Block-FP8 QAT + EXL3 scale distillation (`v5 step_30`)
+V1 healing trained strictly on `1,024`-token sequences (never crossing the `1,024`-token sliding-window attention boundary), leaving long-context agentic sequences (`16K-32K`) at `0.1877` KLD. V2 replaces that with a mixed-length curriculum:
 
-To recover quantization loss without adding a single byte or altering any Metal kernel:
+1. **Zero-overlap 11-domain mixed-length curriculum:** 65% `1,024`-token 6-domain rows (`chat`, `code`, `tools`, `wiki`, `multilingual`, `self`) + 35% `4,096`/`8,192`-token multi-turn agentic, multi-file diff, tool-calling, and research trajectories (`1,438,720` train tokens + `79,872` val tokens). Every row is checked against all evaluation sets by exact SHA-256 and 64-token n-gram fingerprinting (`zero_eval_overlap_verified = true`).
+2. **Equal-token-budget KL distillation:** Teacher logits (top-64 CSR cache from official `thinkingmachines/Inkling-2-Mini` BF16) guide straight-through `128x128` Block-FP8 QAT on all `145` dense LLM projections, the `500` BF16/FP32 parameters, and FP16 EXL3 `suh`/`svh` scales (`step_tokens = 16,384`, `lr = 1.5e-5`, `lr_scale = 6e-4`, `anchor_wd = 4.0`, `50` steps max, best step `40` selected at val pooled KL `0.02943 -> 0.02410`). All `9,216` EXL3 expert trellis codes and `EXL3-K4` embeddings stay frozen and byte-verbatim.
+3. **`24/24` shared `suh` hoist verification:** Per-layer FP32->FP16 mean regularization of `gate_proj.suh` and `up_proj.suh` across all 128 experts (`scripts/06_patch_healed_and_hoist_suh.py --hoist-suh-mean`) guarantees all `24/24` layers keep single-rotation input hoisting in Metal.
 
-1. **Teacher logit cache (Phase 1A):** Run the official BF16 teacher over `3.27M` zero-overlap mixed-domain prediction tokens (chat, code, tools, wiki, prose, and long-horizon agentic trajectories) and cache top-K teacher logits.
-2. **Global-shuffle KL distillation (Phase 1B):** Keep all `7.17 GiB` of EXL3 trellis codes **frozen**, and jointly optimize:
-   - All `146` FP8 LLM dense projections via straight-through estimators (`FP8QATLinear` / `FP8QATEmbedding`) matching exact `1×128` / `128×128` OCP E4M3FN rounding.
-   - The `500` BF16/FP32 dense parameters (norms, routers, loop controllers, `attn_res` queries, convs).
-   - All `18,432` FP16 EXL3 `suh`/`svh` scale vectors with decoupled L2 anchoring (`anchor_wd = 5.0`) and cosine LR decay.
-3. **Checkpoint selection on real re-baked Stage 2 packs:** Evaluated `v4 step_15` (`0.0637` std6 KL), `v5 step_15` (`0.0615`), `v5 step_30` (`0.0594`), `v5 step_45` (`0.0601`), and `v5 step_60` (`0.0597`), locking **`v5 step_30`**.
+### Verified V1 -> V2 Progression (Float64 vs Official `thinkingmachines/Inkling-2-Mini`)
 
-### Per-layer `suh` mean hoist (`24/24` shared rotation scales)
-
-```bash
-python scripts/06_patch_healed_and_hoist_suh.py \
-  --base-pack ./work/packs/stage2-preheal \
-  --healed-dense ./work/healing/best_healed_dense.safetensors \
-  --healed-scales ./work/healing/best_healed_exl3_scales.safetensors \
-  --hoist-suh-mean \
-  --out-pack ./work/packs/Inkling-2-Mini-EXL3
-```
-
-In TensorFold, `TF_EXL3_ROT_HOIST=1` (and `TF_INK_EXL3_ROT_ROW=1`) hoists the Hadamard input rotation of the shared hidden state `x` **once per projection** (`gate_proj` and `up_proj`) rather than 8 times per token (once per active routed expert). That fast path requires all 128 experts inside a layer's `gate_proj` to share one exact FP16 `suh` vector, and all 128 experts in `up_proj` to share one exact FP16 `suh` vector.
-
-During unconstrained KL healing, each expert's `suh` drifts slightly, breaking exact equality (`0/24` layers eligible for hoist). `06_patch_healed_and_hoist_suh.py --hoist-suh-mean` averages the 128 healed `gate_proj.suh` vectors and (separately) the 128 healed `up_proj.suh` vectors in FP32 per layer and writes the mean back in FP16 to all 128 experts, while keeping `down_proj.suh` per-expert (where rotation is fused inside SwiGLU+rot).
-
-Verified impact on real on-disk packs (Float64 Teacher-Forced KL Evaluation):
-
-| Pack Variant | Shared `suh` Hoist | Std 6-Domain (`48×2K`) KL / p99 / Top-1 / Top-5 / PPL | Combined 8-Domain (`229K` tok) KL / Top-1 / PPL |
-|---|---:|---:|---:|
-| Pre-heal Stage 2 (`2.49 bpw`) | `24/24` | `0.0698` / `0.952` / `91.92%` / `99.41%` / `4.859` | `0.1172` / `92.36%` / `3.538` |
-| Healed `v5 step_30` (unhoisted) | `0/24` | `0.0594` / `0.832` / `92.57%` / `99.45%` / `4.750` | `0.1089` / `92.84%` / `3.386` |
-| **Healed `v5 step_30` + `suh` mean hoist (shipped)** | **`24/24`** | **`0.0590` / `0.809` / `92.58%` / `99.49%` / `4.764`** | **`0.1115` / `92.71%` / `3.393`** |
-
-Restoring `24/24` shared rotation scales actually *improved* standard 6-domain KL (`0.0594 -> 0.0590`), KL p99 (`0.832 -> 0.809`), top-1 (`92.57% -> 92.58%`), and top-5 (`99.45% -> 99.49%`) while keeping full Metal rotate-hoist throughput.
+| Build | Footprint | Shared `suh` | Std 6-Domain (`98K`) KLD / Top-1 / Top-5 | Agentic `131K` KLD / Top-1 | Full 8-Domain (`229K`) KLD / Top-1 |
+|---|---:|---:|---:|---:|---:|
+| V1 Pre-heal (`2.49 bpw`) | `10.10 GB` | `24/24` | `0.0698` / `91.92%` / `99.41%` | `0.1528` / `92.70%` | `0.1172` / `92.36%` |
+| V1 Shipped (`2.49 bpw`, `1K` heal) | `10.10 GB` | `24/24` | `0.0591` / `92.58%` / `99.49%` | `0.1508` / `92.82%` | `0.1115` / `92.71%` |
+| **V2 Shipped (`2.67 bpw`, `1K/4K/8K` heal)** | **`10.08 GB`** | **`24/24`** | **`0.0520` / `93.42%` / `99.52%`** | **`0.1413` / `93.30%`** | **`0.1031` / `93.35%`** |
 
 ---
 
-## Stage 6 — Bundled NVFP4 DFlash2 `r3` QAT + `L_cal` + 32K Shortlist Refresh
+## Stage 6: Student-Aligned `NVFP4-4/6` `DFlash2 r4` Drafter (`297.7 MB`)
 
-```bash
-python scripts/08_train_dflash2_r3_qat.py \
-  --official-dir ./work/Inkling-2-Mini \
-  --pack-dir ./work/packs/stage2-preheal \
-  --healed-dense ./work/healing/best_healed_dense.safetensors \
-  --healed-scales ./work/healing/best_healed_exl3_scales.safetensors \
-  --init-dir ./work/Inkling-2-Mini-DFlash2 \
-  --data-dir ./work/data/dflash2 \
-  --out-dir ./work/dflash2-r3
-```
+Because the main trunk is verified losslessly during speculative decoding, a better drafter produces **pure speed gains with bit-identical greedy and keyed-Gumbel sampled output**:
 
-Because the main trunk is verified losslessly during speculative decoding, a better drafter produces **pure speed gains with bit-identical greedy output**:
-
-1. **Exact healed-trunk tap capture:** Captures hidden taps `{5, 23, 41, 48}`, argmax tokens, and top-32 teacher logits directly from the exact healed Stage 2 trunk (`3,391` train rows + `44` held-out rows across code, prose, chat, and agentic-long).
-2. **32K shortlist refresh (`df2-vocab-32k.u32`):** Rebuilds the `32,768`-token draft head shortlist (`131,072` bytes) from the healed trunk's `3.3M` predictions while preserving raw byte tokens `0..255` and control tokens `199990..200057`. Holdout top-1 coverage rose from **`97.18% -> 99.31%`** (`+2.13 pp`), and holdout top-8 coverage rose from **`95.69% -> 98.72%`** (`sha256: 08a784fe...`).
-3. **ModelOpt NVFP4 straight-through QAT + calibration (`L_cal`):** Fine-tunes `incoai/Inkling-2-Mini-DFlash2` with exact ModelOpt NVFP4 fake-quantization (`group=16`, E2M1 nibbles + E4M3FN local scales + F32 global scale, bit-exact to `07_bake_design_b.py`) on all `37` `div128` linear projections, optimizing:
+1. **Exact V2-trunk tap capture:** Captures hidden taps `{5, 23, 41, 48}`, argmax tokens, and top-32 logits directly from the healed V2 Base trunk (including decoded `EXL3-K4` embeddings and healed `128x128` Block-FP8 `unembed`) across short and long-context agentic traces.
+2. **`NVFP4-4/6` QAT + calibration (`L_cal`):** Warm-starts from `r3` and trains for 2 epochs (`lr = 1.5e-5`, EMA `0.999`, `ctx_drop = 0.10`) with straight-through `NVFP4-4/6` fake quantization on all `37` main linears and the `2` candidate-selector codebooks, keeping the `10` conv kernel projections BF16, optimizing:
    ```text
-   L = sum_k 0.85^(k-1) * (0.7 * KL(p_healed^(32) || q) + 0.3 * CE(y*_healed, q))
+   L = sum_k 0.85^(k-1) * (0.7 * KL(p_v2^(32) || q) + 0.3 * CE(y*_v2, q))
        + 0.25 * L_sel + 0.10 * L_cal
    ```
-   Checkpoints are selected strictly on dev under the exact **Hard Served Q4 path** (Hard NVFP4 -> affine Q4/64 body + 32K Q4/64 head, matching `TF_INK_DF2_Q4=1 TF_INK_DF2_Q4_HEAD=1`).
-4. **Verified holdout (`1,555` blocks, `ep1-ema`):**
-   - Hard NVFP4 acceptance: **`3.6122 -> 3.6412` tok/round** (`Code: 4.951 -> 5.012`, `agentic-long: 3.502 -> 3.527`, `chat: 2.869 -> 2.914`), `ece < 0.9` improved **`0.3920 -> 0.3548`**.
-   - Hard Served Q4 acceptance: **`3.5415 -> 3.5537` tok/round** (`Code: 4.853 -> 4.910`, `agentic-long: 3.458 -> 3.474`), `ece < 0.9` improved **`0.3912 -> 0.3634`**.
-5. **NVFP4 baking:** `07_bake_design_b.py` packs the `37` linear weights to standard ModelOpt NVFP4 (`213.0 MB`), keeps `44` conv/norm/codebook tensors in BF16, bundles `df2-vocab-32k.u32` inside `dflash2/` (`425 MiB` total), and drops `mtp.safetensors`.
+3. **Verified holdout (`1,799` blocks, `ep2.0-ema` selected):**
+   - Baked `NVFP4-4/6` acceptance: **`3.79 tok/rnd`** (`3.7899`, up from `3.7638` init; **`4.93 tok/rnd`** Code, **`3.81 tok/rnd`** agentic-long, `3.13` prose, `2.90` chat), with calibration ECE improved from **`0.0486 -> 0.0343`**.
+   - On-disk size: **`297.7 MB`** (`297,696,844` B `model.safetensors`, `284.0 MiB` total with `df2-vocab-32k.u32`), saving **`148.0 MB`** vs `r3`.
 
 ---
 
-## Stage 7 — Final Verification & Float64 Evaluation
+## Stage 7: Final Verification & Float64 Evaluation
 
 ```bash
 python scripts/11_verify_pack.py \
-  --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --design-b --require-shared-suh
+  --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --v2 --require-shared-suh
 
 python scripts/09_eval_float64_kl.py \
   --reference ./work/Inkling-2-Mini \
   --candidate ./work/packs/Inkling-2-Mini-EXL3 \
   --candidate-kind design-b \
   --data ./work/data/eval \
-  --student-id Inkling-2-Mini-EXL3 \
-  --out ./work/results/eval-std6-float64.json
+  --student-id Inkling-2-Mini-EXL3-V2 \
+  --out ./work/results/eval-std6-v2-float64.json
 ```
 
-`11_verify_pack.py --design-b --require-shared-suh` verifies all `24` EXL3 shards, `9,216/9,216` single-codebook `mcg` modules, `24/24` shared `gate_proj.suh` & `up_proj.suh` vectors, `146` FP8 LLM modules (`embed` scale `[201024, 18]`), `mtp.safetensors` removal, complete `dflash2/` NVFP4 + `df2-vocab-32k.u32` sidecar, and zero leaked local paths in `checkpoint.json`.
+`11_verify_pack.py --v2 --require-shared-suh` verifies all `24` EXL3 shards, `9,216/9,216` single-codebook `mcg` modules, `{2: 3328, 3: 5888}` V2 K histogram, `24/24` shared `gate_proj.suh` & `up_proj.suh`, `145` exact `128x128` Block-FP8 LLM modules + `EXL3-K4 mcg` embeddings (`[12564, 144, 64]`), `140` `NVFP4-4/6` vision linears, `mtp.safetensors` removal, complete `dflash2/` `NVFP4-4/6` + `df2-vocab-32k.u32` sidecar, and zero leaked local paths in `checkpoint.json`.
+
+---
+
+## Stage 8 (Derivative): V2 Liberated (`grant-ai/Inkling-2-Mini-EXL3-Liberated`)
+
+Built directly on top of V2 Base using **[Blackfrost-AI's Ablagent](https://github.com/Blackfrost-AI/Ablagent)** DWM methodology extended to end-state EXL3 + `128x128` Block-FP8 weights ([`grantoverton/Ablagent` (`feat/exl3-blockfp8-inkling2`)](https://github.com/grantoverton/Ablagent/tree/feat/exl3-blockfp8-inkling2)):
+
+1. **Stage 1 (Surgical End-State DWM, `alpha = 2.5`):** Applies per-pass consensus column orthogonalization (`v1_corpus_hard32`, unmodified `s2_direction_battery`, sequential operator) strictly to the 10 `layers.{9..18}.attn.wo_ud.weight` `128x128` Block-FP8 matrices in `dense-00001.safetensors`.
+2. **Stage 2 (Refusal-Subspace-Protected Mixed-Length KL Healing):** Heals Block-FP8 dense weights and EXL3 scales against [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) BF16 on the `1K/4K/8K` curriculum while projecting every gradient step on `layers.{9..18}.attn.wo_ud` orthogonal to the refusal subspace (ranks `6` on `L9..17`, `2` on `L18`; verified max refusal-subspace projection drift `2.58e-9`; best step `3` selected).
+3. **Byte-identical core & drafter:** All `9,216` EXL3 expert trellis codes, `24/24` shared `suh`, `EXL3-K4` embeddings, `140` `NVFP4-4/6` vision linears, and the bundled `297.7 MB` `NVFP4-4/6` `DFlash2 r4` drafter remain byte-identical to V2 Base. Primary KLD vs `Blackfrost-AI/Inkling-2-Mini-Derisked` drops `-16.6%` vs V1 Liberated (`0.0639 -> 0.0532`, Top-1 `92.75%`, Top-5 `99.60%`).
 
 ---
 
 ## What We Kept vs. What We Tried and Rejected (Quantization, Healing & Drafter)
 
-| Decision Area | Kept (Shipped in `9.41 GiB` Pack) | Tested & Rejected (With Measured Reason) |
+| Decision Area | Kept (Shipped in V2 `10.08 GB` Pack) | Tested & Rejected (With Measured Reason) |
 |---|---|---|
-| **EXL3 bit allocation** | Loop-visit-aware, RMSNorm-invariant per-`(layer, proj)` schedule (`R^2 = 0.9939`, `LOOCV R^2 = 0.9900`, `6/6` pairs exact) | Legacy raw Hessian trace (`visits * proxy_sse`): failed two equal-bpw A/Bs (`LOOCV R^2 = 0.645`) because RMSNorm cancels layer input scale variance |
-| **EXL3 codebook & bit grid** | 100% single-codebook `mcg` integer-K (`4,864 K=2`, `4,352 K=3`; `72/72` fast-decode units, `CONST_CB=1`) | Mixed `mcg`/`mul1` or half-integer `mul1` (`2.5`/`3.5`): `mul1` adds `+15.7%` to `+33.0%` squared MSE over `mcg` at equal integer `K`, and mixed codebooks forfeit `+16.5%` register-resident decode speed |
-| **Token embedding FP8 granularity** | `1×128` row-wise OCP FP8 E4M3FN (`scale_inv [201024, 18]`) | `128×128` block-FP8 on `model.llm.embed`: outlier token rows (`max_abs` up to `12.44`) degraded neighboring rows in the same 128-row block |
-| **KL healing schedule & checkpoint** | Two-stage global-shuffle Block-FP8 STE QAT + L2-anchored EXL3 scale SFT (`v5 step_30`, `-14.9%` std6 KL, frozen trellis codes) | Training past `step_30` (`step_45` `0.0601`, `step_60` `0.0597`) showed mild 6-domain drift; closed-form `svh`-only refit was much weaker than joint FP8-QAT + scale healing |
-| **Post-healing rotation scales (`suh`)** | Per-layer FP32->FP16 mean regularization of `gate_proj.suh` & `up_proj.suh` across all 128 experts (`24/24` rotate hoist restored; std6 KL `0.0594 -> 0.0590`) | Unconstrained per-expert `suh` healing (`0/24` layers eligible for `TF_EXL3_ROT_HOIST=1`, paying 8× redundant input rotations per token) |
-| **Speculative drafter** | Bundled `425 MiB` ModelOpt NVFP4 DFlash2 `r3` (NVFP4 QAT + `L_cal` + refreshed 32K shortlist, `99.31%` holdout top-1, `5.01` Code tok/round) | Stock `636 MiB` `mtp.safetensors` and offline MTP refits: larger on disk, lower multi-token acceptance, and slower than block-diffusion DFlash2 |
+| **EXL3 bit allocation** | `2.67 bpw` all-`mcg`: all 24 `down_proj` layers + looped `L07-L17` `gate`/`up` at `K=3` (`5,888 K=3`, `3,328 K=2`) | V1 `2.49 bpw` (`L00-05`, `L18-23` `down_proj` at `K=2`), legacy raw Hessian trace (`LOOCV R^2 = 0.645`), and mixed `mcg`/`mul1` codebooks |
+| **Token embedding compression** | Row-local `EXL3-K4 mcg` (`23.44 dB` SQNR, `delta_kl = +0.000762`, saving `245.6 MB`) | `NVFP4-4/6` embed (`21.24 dB` SQNR, `delta_kl = +0.001275` failed `+0.0010` gate and saved `28.5 MB` less); V1 `1x128` FP8 embed (used `245.6 MB` better spent on `down_proj`) |
+| **Vision encoder compression** | `140` `NVFP4-4/6` vision linears (`>= 21.16 dB` SQNR, `text_delta_kl = 0.0`, saving `138.1 MB`) | V1 `128x128` Block-FP8 vision (`321.0 MB`, `138.1 MB` larger with no live vision benefit) |
+| **Dense LLM & `unembed`** | Exact `128x128` OCP E4M3FN Block-FP8 (`145` linears, native Metal 4 NAX execution) | Lossy runtime dense Q8 conversion or BF16 expansion |
+| **KL healing curriculum** | Mixed-length `1K/4K/8K` 11-domain curriculum (65% `1K` + 35% `4K/8K`, equal-token `16K` steps, `-11.9%` std6 / `-6.2%` agentic 131K KLD) | V1 `1K`-only healing (never crossed the `1,024`-token SWA window, leaving `16K-32K` agentic KLD higher) |
+| **DFlash2 `r4` quantization** | `37` `NVFP4-4/6` linears + `2` `NVFP4-4/6` codebooks (`21.21 / 21.19 dB` SQNR, `297.7 MB`, saving `148.0 MB`), `10` conv projections kept BF16 | Quantizing `10` `conv.kernel_projection` weights to `NVFP4-4/6` (dropped `-0.0539 tok/rnd` in Phase A 6-way isolation); `636 MiB` `mtp.safetensors` |
 
-For the inference-engine side of this ledger (including Metal kernel winners, dropped Wave 11 / Wave 12b levers, and the upstream PR train to `ashhart/TensorFold`), see [docs/ENGINE-OPTIMIZATION.md](ENGINE-OPTIMIZATION.md).
+For the inference-engine side of this ledger (including Metal 4 NAX Block-FP8 kernels, PR `#5610` + `#5791` 0-ULP speedups, and dropped levers), see [docs/ENGINE-OPTIMIZATION.md](ENGINE-OPTIMIZATION.md).

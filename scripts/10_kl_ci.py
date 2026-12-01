@@ -7,7 +7,7 @@ KL and top-1 agreement straight from the stored ``per_row`` fields, and
 reports paired per-row deltas between candidates measured on the same rows.
 
 Note on PPL: receipts store only per-row ``mean_kl`` / ``top1_agreement_pct``
-— no per-position NLL — so PPL CIs cannot be recomputed here.  Receipts
+ -  no per-position NLL - so PPL CIs cannot be recomputed here.  Receipts
 written after ``kl.aggregate`` gained ``ci95`` carry PPL intervals inside
 ``stats.<group>.ci95``; those are surfaced when present.
 
@@ -73,11 +73,11 @@ def check_alignment(receipts):
         sha = d["protocol"].get("data_manifest_sha256")
         name = candidate_label(d)
         if len(k) != len(bk):
-            warns.append(f"{name}: row count {len(k)} != {len(bk)} — excluded from pairing")
+            warns.append(f"{name}: row count {len(k)} != {len(bk)} - excluded from pairing")
         elif list(dm) != list(bd):
-            warns.append(f"{name}: domain sequence differs — excluded from pairing")
+            warns.append(f"{name}: domain sequence differs - excluded from pairing")
         elif sha != bsha:
-            warns.append(f"{name}: data_manifest_sha256 {sha} != {bsha} — excluded from pairing")
+            warns.append(f"{name}: data_manifest_sha256 {sha} != {bsha} - excluded from pairing")
     return warns
 
 
@@ -116,7 +116,7 @@ def main():
 
     lines = []
     add = lines.append
-    add("# KL receipts — bootstrap CIs and paired per-row deltas")
+    add("# KL receipts - bootstrap CIs and paired per-row deltas")
     add("")
     add(f"Bootstrap: percentile over eval rows, {args.n_boot} resamples, "
         f"seed {args.seed}, alpha {kl.BOOT_ALPHA}. "
@@ -126,7 +126,7 @@ def main():
     add("")
     add("PPL intervals are only available for receipts whose `stats` carry "
         "`ci95` (written after kl.aggregate gained bootstrap CIs); older "
-        "receipts show the point estimate only — per_row stores no NLL.")
+        "receipts show the point estimate only - per_row stores no NLL.")
     add("")
     for w in warns:
         add(f"> ⚠ {w}")

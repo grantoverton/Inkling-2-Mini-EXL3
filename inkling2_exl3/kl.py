@@ -62,7 +62,7 @@ def layer_matrices_from_pack(pack_path, layer, *, fast: bool = True):
     """Decode one layer of an inkling2-mini EXL3 pack to canonical float32.
 
     Reads the per-expert keys ``model.llm.layers.{L}.mlp.experts.{e}.{proj}``
-    and returns ``{gate,up,down}`` each ``[128, out, in]`` float32 — the same
+    and returns ``{gate,up,down}`` each ``[128, out, in]`` float32 - the same
     layout ``unpack.unpack_layer`` produces, so ``swap_layer`` is unchanged.
     """
     from ponyexl3.ref.layer import EXL3Layer
@@ -163,7 +163,7 @@ def build_candidate(model, mats_by_layer, dtype):
 
 
 def reference_logprobs(model, ids, chunk=256):
-    """(T, V) float32 logprobs in memory — the write_logprobs computation, no file."""
+    """(T, V) float32 logprobs in memory - the write_logprobs computation, no file."""
     import mlx.core as mx
 
     cache = model.make_cache()
@@ -188,7 +188,7 @@ def write_logprobs(model, ids, path, chunk=256):
 def row_metrics(model_c, ids, lp_r, chunk=256):
     """Candidate forward; per-position KL(R||C), top-1 agreement, NLL under each.
 
-    lp_r: reference logprobs, a (T_file, V) float32 array or memmap — identical
+    lp_r: reference logprobs, a (T_file, V) float32 array or memmap - identical
     numerics whether it came from disk (phase A) or was computed in-process.
     """
     import mlx.core as mx
@@ -251,7 +251,7 @@ def paired_delta_ci(a, b, n_boot=BOOT_N, seed=BOOT_SEED, alpha=BOOT_ALPHA):
     """Bootstrap CI for the mean per-row difference ``a - b``.
 
     ``a`` and ``b`` are equal-length per-row value arrays (e.g. per-row mean
-    KL or top-1 agreement) measured on the SAME rows in the SAME order —
+    KL or top-1 agreement) measured on the SAME rows in the SAME order  - 
     receipts from kl_eval on one data manifest qualify.  Returns
     ``{"mean_delta", "ci95", "n_rows"}``; positive ``mean_delta`` means ``a``
     is larger (for KL: worse; for top-1 agreement: better).

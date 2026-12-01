@@ -1,33 +1,55 @@
 # Inkling-2-Mini-EXL3
 
-Reproducible quantization, KL healing, Block-FP8 dense packing, NVFP4 DFlash2 speculative-drafter training, and float64 evaluation pipeline for **[`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3)**.
+Reproducible V2 quantization, zero-bandwidth budget reallocation, mixed-length KL healing, exact `128x128` Block-FP8 dense packing, `NVFP4-4/6` vision and `DFlash2 r4` drafter baking, and float64 evaluation pipeline for **[`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3)** and its liberated derivative **[`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated)**.
 
-This repository turns [Thinking Machines Lab's `Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26.4B looped Mixture-of-Experts VLM) and [Inco AI's `Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) into a single **`9.41 GiB` (`10.10 GB`) all-in checkpoint** built to run directly in [TensorFold](https://github.com/ashhart/TensorFold) on Apple Silicon:
+This repository turns [Thinking Machines Lab's `Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (`26.4B` total, `3.4B` active, `5.4B` effective active looped MoE VLM) and [Inco AI's `Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) into a single **`10.08 GB` (`9.39 GiB`) all-in V2 checkpoint** built for exact native Apple Silicon Metal execution in [TensorFold](https://github.com/ashhart/TensorFold) while staying portable to NVIDIA EXL3 ecosystems:
 
-- **Sensitivity- & loop-aware `2.49 bpw` EXL3 MoE experts (`7.17 GiB`):** Per-(layer, projection) bit allocation using loop-visit-aware Hessians (layers `6–17` execute three times per token) under a strict single-codebook `mcg` schedule (`4,864` matrices at `K=2`, `4,352` at `K=3`, `2.4931 bpw` measured). Zero mixed-codebook fallbacks and zero mixed-K layers.
-- **Baked Block-FP8 dense + vision weights (`1.85 GiB`):** `1×128` row-wise OCP FP8 E4M3FN for token embeddings (`model.llm.embed`) to isolate high-magnitude outlier rows, and `128×128` Block-FP8 E4M3FN for all `24×6` attention projections, `unembed`, and `140` vision linears. Norms, routers, convolutions, attention sinks, and biases stay untouched BF16/FP32.
-- **KL healing against BF16 + 24/24 shared rotation scales:** Two-stage straight-through Block-FP8 QAT and EXL3 `suh`/`svh` scale distillation against BF16 teacher logits (`3.27M` zero-overlap tokens, EXL3 trellis codes frozen), followed by per-layer mean regularization of `gate_proj.suh` and `up_proj.suh` across all 128 experts so **24/24 layers** retain single-rotation input hoisting (`TF_EXL3_ROT_HOIST=1`).
-- **Bundled NVFP4 DFlash2 `r3` drafter + refreshed 32K shortlist (`425 MiB`):** Fine-tuned on the healed quantized trunk's own hidden taps `{5, 23, 41, 48}` with exact ModelOpt NVFP4 QAT and confidence calibration (`L_cal`), paired with a refreshed `df2-vocab-32k.u32` shortlist (`99.31%` holdout top-1 coverage). The slower `636 MiB` `mtp.safetensors` head is dropped.
+- **V2 `2.67 bpw` all-`mcg` EXL3 MoE experts (`8.14 GB` / `7.58 GiB`):** Reinvests `531.7 MB` saved from zero-decode-bandwidth components into upgrading all 12 non-looped `down_proj` layers (`L00..05`, `L18..23`, `1,536` matrices) from `K=2` to `K=3` `mcg`, yielding `5,888` `K=3` (all 24 `down_proj` layers + looped `L07..17` `gate`/`up`) and `3,328` `K=2` expert matrices (`2.64 bpw` nominal trellis / `2.67 bpw` effective) with `24/24` shared `gate_proj.suh` and `up_proj.suh` rotation scales.
+- **Exact `128x128` Block-FP8 dense + `EXL3-K4` embeddings (`1.42 GB`) + `NVFP4-4/6` vision (`0.18 GB`):** All `145` LLM dense attention projections and `unembed.weight` stay in exact `128x128` OCP E4M3FN Block-FP8 for native Metal 4 NAX execution (zero lossy dense Q8 fallback, zero BF16 dense expansion). Token embeddings (`model.llm.embed`) use row-local `EXL3-K4 mcg` (`23.44 dB` SQNR, saving `245.6 MB`) and all `140` vision linears use `NVFP4-4/6` (`>= 21.16 dB` SQNR, saving `138.1 MB`).
+- **Mixed-length (`1K/4K/8K`) KL healing + `24/24` shared `suh`:** Teacher-forced KL distillation against `thinkingmachines/Inkling-2-Mini` on a zero-eval-overlap curriculum (65% `1K` 6-domain + 35% `4K/8K` multi-turn agentic, code, and tool trajectories across 11 domains) cuts Standard 6-Domain KLD `-11.9%` vs V1 (`0.0591 -> 0.0520`), Agentic `131K` KLD `-6.2%` (`0.1508 -> 0.1413`), and Full 8-Domain KLD `-7.5%` (`0.1115 -> 0.1031`) while keeping `24/24` shared `suh` intact.
+- **Bundled `297.7 MB` `NVFP4-4/6` `DFlash2 r4` drafter + `32K` shortlist (`284.0 MiB` total):** Student-aligned on the V2 trunk with mixed short and long-context QAT (`ep2.0-ema` selected, `3.79 tok/rnd` holdout NVFP4 acceptance, `3.81 tok/rnd` agentic-long, `4.93 tok/rnd` code, `0.0343` ECE). Candidate-selector codebooks use `NVFP4-4/6` (`21.21 / 21.19 dB` SQNR, saving `148.0 MB` vs `r3`) while conv kernel projections remain BF16; `mtp.safetensors` is dropped.
 
 ---
 
-## Quality at a Glance (Float64 Teacher-Forced KL Evaluation)
+## Published V2 Checkpoints & Liberation Adapter
 
-Evaluated across **8 domains / `229,376` tokens** (`0%` training overlap) against the official `thinkingmachines/Inkling-2-Mini` release checkpoint (unpacked losslessly to BF16, `KL = 0.0000`) in float64 across the full `200,058`-token unpadded vocabulary (adapted from [`vcruz305/Top-and-KLD`](https://github.com/vcruz305/Top-and-KLD)). Two-stage KL healing reduced standard 6-domain KLD by `15.4%` (`0.0698` -> `0.0591`, student perplexity `4.764` vs official `4.773`) while keeping `24/24` layers eligible for hoisted rotation fusion in a **`10.10 GB` (`9.41 GiB`) all-in footprint** (`2.10x` smaller than official `20.19 GB` + `0.99 GB` DFlash2). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for per-domain breakdowns and methodology.
+| Artifact | Footprint | Primary Float64 Quality | Purpose |
+|---|---:|---|---|
+| **[`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3)** | **`10.08 GB`** (`9.39 GiB`) | **`0.0520`** Std6 KLD (`93.42%` top-1 / `99.52%` top-5), **`0.1413`** Agentic 131K KLD vs Official BF16 | Base V2 `2.67 bpw` EXL3 multimodal checkpoint with bundled `DFlash2 r4` |
+| **[`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated)** | **`10.08 GB`** (`9.39 GiB`) | **`0.0532`** Std6 KLD (`92.75%` top-1 / `99.60%` top-5) vs [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked); `0/32` Hard32, `0/32` Safe, `2/50` Smoke-50, `4/4` Cap | Surgical end-state Ablagent DWM (`alpha = 2.5`) + refusal-subspace-protected KL healing |
+| **[`Ablagent` EXL3 + Block-FP8 Adapter](https://github.com/grantoverton/Ablagent/tree/feat/exl3-blockfp8-inkling2)** | Source branch | Applies [Blackfrost-AI/Ablagent](https://github.com/Blackfrost-AI/Ablagent) DWM directly to end-state EXL3 + `128x128` Block-FP8 weights | Reproducible in-place liberation adapter for `Inkling-2-Mini-EXL3` |
 
-| Split | Tokens | KLD | Top-1 | Top-5 |
-|---|---:|---:|---:|---:|
-| **Standard 6-Domain (`48 × 2K`)** | `98,304` | **0.0591** | **92.58%** | **99.49%** |
-| **Agentic Medium (`4 × 8K`)** | `32,768` | **0.0401** | **94.46%** | **99.70%** |
-| **Agentic Long (`2 × 16K + 2 × 32K`)** | `98,304` | **0.1877** | **92.27%** | **98.70%** |
-| **Full 8-Domain Token-Weighted** | **`229,376`** | **0.1115** | **92.71%** | **99.18%** |
+---
+
+## Quality & Speed at a Glance
+
+### Float64 Teacher-Forced KLD vs Official `thinkingmachines/Inkling-2-Mini` (`229,376` Tokens)
+
+Evaluated in **float64** across all `200,058` unpadded vocabulary logits (`0%` training overlap, adapted from [`vcruz305/Top-and-KLD`](https://github.com/vcruz305/Top-and-KLD)). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for per-domain breakdowns and V2 Liberated results.
+
+| Split | Tokens | V1 KLD | V2 KLD | V2 Top-1 | V2 Top-5 |
+|---|---:|---:|---:|---:|---:|
+| **Standard 6-Domain (`48 x 2K`)** | `98,304` | `0.0591` | **`0.0520`** (`-11.9%`) | **`93.42%`** | **`99.52%`** |
+| **Agentic Medium (`4 x 8K`)** | `32,768` | `0.0401` | **`0.0391`** | **`94.53%`** | **`99.66%`** |
+| **Agentic Long (`2 x 16K + 2 x 32K`)** | `98,304` | `0.1877` | **`0.1754`** | **`92.88%`** | **`98.88%`** |
+| **Agentic Pooled (`8K / 16K / 32K`)** | `131,072` | `0.1508` | **`0.1413`** (`-6.2%`) | **`93.30%`** | **`99.07%`** |
+| **Full 8-Domain Token-Weighted** | **`229,376`** | `0.1115` | **`0.1031`** (`-7.5%`) | **`93.35%`** | **`99.26%`** |
+
+### Verified Apple M5 Ultra (64-Core GPU) 0-ULP Throughput (`162aebdd3`, Zero `TF_*` Env Vars)
+
+Measured live on an **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** running `tensorfold-native` (`162aebdd3`, upstream PRs [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610) + [`#5791`](https://github.com/ashhart/TensorFold/pull/5791)) with native exact `128x128` Block-FP8 on Metal 4 NAX, `24/24` shared `suh` hoist, and bundled `NVFP4-4/6` `DFlash2 r4` (`9.72 GiB` text-only RSS, `10.48 GiB` with `--vision`, `0` unequal tokens vs `--drafter none` across every tested cell):
+
+- **Thinking-ON Decode (`T=0.0`, `max_tokens=512`, `n=1 / 2 / 4 / 8`):** Code **`251.7 / 343.2 / 483.9 / 667.3 tok/s`** (`4.70 tok/rnd` at `n=1`), Pooled **`184.2 / 250.5 / 385.5 / 561.4 tok/s`** (`3.43 tok/rnd`).
+- **Concurrent Serve (`bench_concurrent.py`, `T=0.0`, `S=1 / 4 / 8`):** Code **`227.8 / 693.9 / 1,029.6 tok/s`** (`137.1` per-stream at `S=8`), Chat **`206.0 / 739.3 / 1,213.4 tok/s`** (`151.8` per-stream at `S=8`).
+- **Cold Prefill (`--prompt-cache-gib 0`):** **`5,462 tok/s`** (`2K`, `6,001` @ `2,571`), **`6,214 tok/s`** (`8K`), **`5,708 tok/s`** (`32K`), **`5,015 tok/s`** (`64K`), **`4,661 tok/s`** (`76.8K` needle `PASS`, `138.9 tok/s` decode).
+- **Live `--vision` (`140` NVFP4 linears):** **`206.9 tok/s`** (`2.42x`, `T=0.0`) / **`160.9 tok/s`** (`1.95x`, `T=0.8`), `2/2` bit-exact vs plain.
 
 ---
 
 ## Requirements & Quick Start
 
-- **Apple Silicon Mac** (macOS, MLX `>= 0.32.4`) for EXL3 quantization, CPU Stage 2 Design B baking, and float64 MLX evaluation.
-- **CUDA GPU** (A100 40 GB / Blackwell 96 GB or equivalent) for optional KL healing and DFlash2 `r3` NVFP4 QAT training.
+- **Apple Silicon Mac** (macOS, MLX `>= 0.32.4`) for EXL3 quantization, CPU/Metal V2 zero-BW baking, and float64 MLX evaluation.
+- **CUDA or Apple Silicon GPU** for optional mixed-length KL healing and `DFlash2 r4` QAT training.
 - **Python `3.11+`** (`uv` recommended).
 
 ```bash
@@ -48,7 +70,7 @@ hf download incoai/Inkling-2-Mini-DFlash2 \
   --local-dir ./work/Inkling-2-Mini-DFlash2
 ```
 
-### Reproducible Pipeline Summary
+### Reproducible V2 Pipeline Summary
 
 Full step-by-step details and hyperparameters live in [docs/METHOD.md](docs/METHOD.md).
 
@@ -64,72 +86,79 @@ python scripts/03_capture_hessians.py \
   --model-dir ./work/Inkling-2-Mini --data ./work/data/calib \
   --out ./work/hessians/inkling2-layerwise.npz
 
-# 4. Generate (or reuse pinned configs/alloc-mcg-2.50bpw-perproj.json) single-codebook bit schedule
-python scripts/04_sensitivity_alloc.py --target-bpw 2.50 --codebook mcg \
-  --out ./work/alloc-mcg-2.50bpw-perproj.json
-
-# 5. Quantize all 9,216 routed expert matrices to all-mcg EXL3 (2.4931 bpw)
+# 4. Quantize all 9,216 routed expert matrices using the pinned V2 2.67 bpw all-mcg schedule
+#    (or upgrade an existing V1 2.50 bpw pack incrementally via scripts/05b_upgrade_nl_down_proj_k3.py)
 python scripts/05_quantize_exl3.py \
   --model-dir ./work/Inkling-2-Mini \
   --hessians ./work/hessians/inkling2-layerwise.npz \
-  --k-map configs/alloc-mcg-2.50bpw-perproj.json \
+  --k-map configs/alloc-mcg-2.67bpw-v2-perproj.json \
   --codebook mcg \
-  --pack-dir ./work/packs/inkling2-exl3-raw
+  --pack-dir ./work/packs/inkling2-exl3-v2-raw
 
-# 6. Bake Stage 2 Design B (1x128 FP8 embed + 128x128 Block-FP8 dense + NVFP4 DFlash2)
+# 5. Bake Stage 2 dense Block-FP8 + bundled DFlash2, then apply V2 zero-BW re-encoding
+#    (EXL3-K4 mcg embed + 140 NVFP4-4/6 vision linears + NVFP4-4/6 DFlash2 codebooks)
 python scripts/07_bake_design_b.py \
-  --exl3-pack ./work/packs/inkling2-exl3-raw \
+  --exl3-pack ./work/packs/inkling2-exl3-v2-raw \
   --bf16-model ./work/Inkling-2-Mini \
-  --dflash2-src ./work/dflash2-r3 \
-  --dflash2-vocab ./work/dflash2-r3/df2-vocab-32k.u32 \
-  --out-dir ./work/packs/stage2-preheal
+  --dflash2-src ./work/dflash2-r4 \
+  --dflash2-vocab ./work/dflash2-r4/df2-vocab-32k.u32 \
+  --out-dir ./work/packs/v2-preheal
 
-# 7. Patch KL-healed dense + EXL3 scales and apply 24/24 shared gate/up suh mean hoist
+python scripts/07b_bake_v2_zero_bw.py \
+  --pack-dir ./work/packs/v2-preheal \
+  --use-viterbi-gpu
+
+# 6. Patch mixed-length KL-healed dense + EXL3 scales and enforce 24/24 shared gate/up suh hoist
 python scripts/06_patch_healed_and_hoist_suh.py \
-  --base-pack ./work/packs/stage2-preheal \
+  --base-pack ./work/packs/v2-preheal \
   --healed-dense ./work/healing/best_healed_dense.safetensors \
   --healed-scales ./work/healing/best_healed_exl3_scales.safetensors \
   --hoist-suh-mean \
   --out-pack ./work/packs/Inkling-2-Mini-EXL3
 
-# 8. Verify structure, single-codebook mcg, 24/24 shared suh, and float64 KL
+# 7. Verify V2 structure, 5,888 K=3 + 3,328 K=2 mcg, 24/24 shared suh, and float64 KLD
 python scripts/11_verify_pack.py \
-  --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --design-b --require-shared-suh
+  --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --v2 --require-shared-suh
 
 python scripts/09_eval_float64_kl.py \
   --reference ./work/Inkling-2-Mini \
   --candidate ./work/packs/Inkling-2-Mini-EXL3 \
   --candidate-kind design-b \
   --data ./work/data/eval \
-  --student-id Inkling-2-Mini-EXL3 \
-  --out ./work/results/eval-std6-float64.json
+  --student-id Inkling-2-Mini-EXL3-V2 \
+  --out ./work/results/eval-std6-v2-float64.json
 ```
 
 ### Serving with TensorFold
 
-Download the pre-built checkpoint directly from Hugging Face and serve it with our [TensorFold fork (`inkling2-exl3`)](https://github.com/grantoverton/TensorFold-pr/tree/inkling2-exl3) (upstream PR: [ashhart/TensorFold#5610](https://github.com/ashhart/TensorFold/pull/5610), gate: [#4475](https://github.com/ashhart/TensorFold/issues/4475)):
+Download either pre-built V2 checkpoint directly from Hugging Face and serve it with upstream [TensorFold `main`](https://github.com/ashhart/TensorFold) (native Metal EXL3 support merged in [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610); follow-on speedups in [`#5791`](https://github.com/ashhart/TensorFold/pull/5791), gate: [`#4475`](https://github.com/ashhart/TensorFold/issues/4475)):
 
 ```bash
+# Base V2 checkpoint (10.08 GB all-in; substitute grant-ai/Inkling-2-Mini-EXL3-Liberated for Liberated V2)
 hf download grant-ai/Inkling-2-Mini-EXL3 --local-dir ~/models/Inkling-2-Mini-EXL3
-git clone -b inkling2-exl3 https://github.com/grantoverton/TensorFold-pr.git TensorFold
-cd TensorFold && zig build native -Doptimize=ReleaseFast
-./zig-out/native/bin/tensorfold-native serve ~/models/Inkling-2-Mini-EXL3 --port 8080 --parallel 8
+
+# Build upstream TensorFold (or use branch inkling2-exl3-speedups on grantoverton/TensorFold-pr for #5791)
+git clone https://github.com/ashhart/TensorFold.git
+cd TensorFold && zig build native -Doptimize=ReleaseFast -Dcpu=apple_m1
+
+# Serve on an OpenAI-compatible endpoint (DFlash2 r4 + RAM-aware Metal fast paths load automatically)
+./zig-out/native/bin/tensorfold-native serve ~/models/Inkling-2-Mini-EXL3 --port 8080 --vision
 ```
 
-The bundled NVFP4 `dflash2/` drafter, `df2-vocab-32k.u32` shortlist, and Metal fast-path kernels activate automatically with zero environment flags required.
+Zero `TF_*` environment variables are required on 16 GB, 24 GB, 36 GB, or 96+ GB Macs. TensorFold sizes prefill chunks (`128` / `512` / `4096`), KV margins, and lane pools automatically to host RAM (omit `--vision` on 16 GB Macs for maximum context, or pass `--parallel 8` on 24 GB+ Macs).
 
 ---
 
 ## Documentation & Tests
 
-This repository is the long-form technical companion to the [`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3) model card:
+This repository is the long-form technical companion to the [`grant-ai/Inkling-2-Mini-EXL3`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3) and [`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated) model cards:
 
-- [docs/METHOD.md](docs/METHOD.md) — Step-by-step recipe: unpack verification, loop-aware Hessians, RMSNorm-invariant bit allocation, Block-FP8 baking, KL healing + 24/24 `suh` mean hoist, NVFP4 DFlash2 `r3` QAT + `L_cal` + 32K shortlist refresh, and what we kept vs. rejected.
-- [docs/ENGINE-OPTIMIZATION.md](docs/ENGINE-OPTIMIZATION.md) — Metal kernel stack architecture for Apple Silicon (hoisted EXL3 trellis, Block-FP8 -> Q8 dense, GQA3 attention, prefill Wave 11–12b NAX, DFlash2 tree verify), clean A/B post-mortem of rejected levers, and the clean path to the upstream [`ashhart/TensorFold`](https://github.com/ashhart/TensorFold) PR series.
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — Clean-box Apple M5 Ultra (64-core) benchmark protocol, prompt sets, Float64 Teacher-Forced KL Evaluation results across 8 domains / 229,376 tokens, and throughput tables.
-- [docs/PACK-FORMAT.md](docs/PACK-FORMAT.md) — Exact on-disk tensor layout, scale schemas, and `checkpoint.json` specification.
+- [docs/METHOD.md](docs/METHOD.md): Step-by-step V2 recipe: unpack verification, loop-aware Hessians, V2 `2.67 bpw` bit allocation, zero-BW budget reallocation (`EXL3-K4` embed, `NVFP4-4/6` vision & DFlash2 codebooks), mixed-length `1K/4K/8K` KL healing + `24/24` shared `suh`, `DFlash2 r4` QAT, V2 Liberated end-state DWM, and what we kept vs. rejected.
+- [docs/ENGINE-OPTIMIZATION.md](docs/ENGINE-OPTIMIZATION.md): Metal kernel stack for Apple Silicon (hoisted EXL3 trellis, native exact `128x128` Block-FP8 NAX dense/unembed, V2 zero-BW loaders, 0-ULP prefill & decode speedups in PRs `#5610` and `#5791`, `-2.01 GB` scratch RAM savings, 16 GiB lane-pool safety cap, and A/B post-mortem of rejected levers).
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md): Clean-box Apple M5 Ultra (64-core) `162aebdd3` 0-ULP throughput tables, Float64 Teacher-Forced KL Evaluation across 8 domains / `229,376` tokens for both V2 Base and V2 Liberated, and V2 Liberated behavioral receipts.
+- [docs/PACK-FORMAT.md](docs/PACK-FORMAT.md): Exact V2 on-disk tensor layout, `EXL3-K4` / `128x128` Block-FP8 / `NVFP4-4/6` scale schemas, and `checkpoint.json` specification.
 
-Run the local CPU test suite (OCP E4M3FN `1×128` / `128×128`, ModelOpt NVFP4 round-trip, allocator invariants, and `suh` mean hoist verification):
+Run the local CPU test suite (OCP E4M3FN `1x128` / `128x128`, ModelOpt `NVFP4` & `NVFP4-4/6`, `EXL3-K4 mcg` embed round-trip, V1/V2 allocator invariants, `suh` mean hoist, and float64 KL scorer controls):
 
 ```bash
 pytest tests/
@@ -140,17 +169,18 @@ pytest tests/
 ## Credits & Acknowledgments
 
 ### Upstream Models
-- **[`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)** (Thinking Machines Lab, Apache-2.0) — base multimodal looped MoE model.
-- **[`incoai/Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2)** (Inco AI / `z-lab/dflash`, Apache-2.0) — upstream DFlash2 block-diffusion drafter fine-tuned and quantized for the bundled NVFP4 sidecar.
+- **[`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini)** (Thinking Machines Lab, Apache-2.0): base multimodal looped MoE model.
+- **[`incoai/Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2)** (Inco AI / `z-lab/dflash`, Apache-2.0): upstream DFlash2 block-diffusion drafter fine-tuned and quantized for the bundled `NVFP4-4/6` `DFlash2 r4` sidecar.
+- **[`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked)** ([Blackfrost-AI's Ablagent](https://github.com/Blackfrost-AI/Ablagent)): DWM liberation methodology and BF16-Derisked reference for [`grant-ai/Inkling-2-Mini-EXL3-Liberated`](https://huggingface.co/grant-ai/Inkling-2-Mini-EXL3-Liberated).
 
 ### Individuals, Engines & Tooling
-- **Vic ([`vcruz305` on Hugging Face](https://huggingface.co/vcruz305) / [`vcruz305/Top-and-KLD`](https://github.com/vcruz305/Top-and-KLD))** — SAGE EXL3 quantization design inspiration and the `Top-and-KLD` float64 teacher-forced evaluation contract used for cross-quant quality scoring.
-- **[`ashhart/TensorFold`](https://github.com/ashhart/TensorFold)** — Apple Silicon Metal/Zig inference engine and native Inkling-2-Mini EXL3/DFlash2 runtime.
-- **[`ddalcu/mlx-serve`](https://github.com/ddalcu/mlx-serve)** — Apple Silicon Metal kernel, prefill/verify attention, speculative-decoding ideas, and the `llmprobe` benchmark harness.
-- **[`jundot/omlx`](https://github.com/jundot/omlx)** — long-context split-K attention, decode-once prefill tiling, and Metal dispatch/occupancy patterns.
-- **[`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3)** — EXL3 trellis quantization format and MCG codebook quantizer.
-- **[`0xSero`](https://github.com/0xSero) ([`sybil-solutions/inference-optimisation-skill`](https://github.com/sybil-solutions/inference-optimisation-skill))** — roofline and noise-controlled A/B benchmarking workflow adapted for Apple Silicon kernel optimization.
-- **[`Blackfrost-AI`](https://huggingface.co/Blackfrost-AI)** ([GitHub](https://github.com/Blackfrost-AI)) — technical advisory.
+- **Vic ([`vcruz305` on Hugging Face](https://huggingface.co/vcruz305) / [`vcruz305/Top-and-KLD`](https://github.com/vcruz305/Top-and-KLD)):** SAGE EXL3 quantization design inspiration and the `Top-and-KLD` float64 teacher-forced evaluation contract used for cross-quant quality scoring.
+- **[`ashhart/TensorFold`](https://github.com/ashhart/TensorFold):** Apple Silicon Metal/Zig inference engine and native Inkling-2-Mini EXL3, exact Block-FP8, and DFlash2 runtime.
+- **[`ddalcu/mlx-serve`](https://github.com/ddalcu/mlx-serve):** Apple Silicon Metal kernel, prefill/verify attention, speculative-decoding ideas, and the `llmprobe` benchmark harness.
+- **[`jundot/omlx`](https://github.com/jundot/omlx):** long-context split-K attention, decode-once prefill tiling, and Metal dispatch/occupancy patterns.
+- **[`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3):** EXL3 trellis quantization format and MCG codebook quantizer.
+- **[`0xSero`](https://github.com/0xSero) ([`sybil-solutions/inference-optimisation-skill`](https://github.com/sybil-solutions/inference-optimisation-skill)):** roofline and noise-controlled A/B benchmarking workflow adapted for Apple Silicon kernel optimization.
+- **[`Blackfrost-AI`](https://huggingface.co/Blackfrost-AI)** ([GitHub](https://github.com/Blackfrost-AI)): Technical advisory and Ablagent DWM methodology.
 
 ---
 

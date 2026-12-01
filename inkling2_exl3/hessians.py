@@ -3,17 +3,17 @@
 For every decoder layer we accumulate two input second moments in the PUBLIC
 activation domain (before any EXL3 Hadamard/scale transform):
 
-* ``H_in``  [hidden, hidden]  — router-input hidden states, i.e. the tensor the
+* ``H_in``  [hidden, hidden]  - router-input hidden states, i.e. the tensor the
   TopKRouter and every expert's gate/up projection consume. Shared by gate and
   up of ALL experts (the standard cheap MoE approximation).
-* ``H_dn``  [inter, inter]    — the expert-intermediate states that feed
+* ``H_dn``  [inter, inter]    - the expert-intermediate states that feed
   ``down_proj`` (the SoftcappedSwiGLU output, one row per token x expert-slot).
   This is a mixture across experts and across the 8 slots of each token.
 
 Loop awareness: layers ``loop_core`` (6..17 here) execute ``num_passes`` (3)
 times per forward at different visit states, but the SAME weights serve every
 visit. The correct Gauss-Newton Hessian for those shared weights is the sum
-over visits, ``H_total = sum_v X_v^T X_v`` — which is exactly what plain
+over visits, ``H_total = sum_v X_v^T X_v`` - which is exactly what plain
 per-call accumulation produces, since the same module object is invoked once
 per visit. Layers outside the core run once per forward.
 
@@ -256,7 +256,7 @@ def save_hessians(path, acc: HessianAccumulator, extra_meta: dict | None = None)
 
 
 def load_hessians(path):
-    """Return ({layer: {"h_in","h_dn","n_in","n_dn"}}, meta) — means."""
+    """Return ({layer: {"h_in","h_dn","n_in","n_dn"}}, meta) - means."""
     z = np.load(path, allow_pickle=False)
     meta = json.loads(bytes(z["__meta__"].tolist()).decode())
     out = {}

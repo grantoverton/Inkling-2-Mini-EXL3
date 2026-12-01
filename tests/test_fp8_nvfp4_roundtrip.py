@@ -117,10 +117,30 @@ def test_float64_kl_scorer_controls():
     assert res_n["student_ppl"] > 0.0
 
 
+def test_v2_zero_bw_encoders_and_allocation():
+    v2 = _load_script("07b_bake_v2_zero_bw.py")
+    res = v2.run_self_test()
+    assert res["nvfp4_4over6_sqnr_db"] >= 20.0
+    assert res["exl3_k4_embed_roundtrip_err"] < 1e-5
+
+    v2_alloc_path = REPO_ROOT / "configs" / "alloc-mcg-2.67bpw-v2-perproj.json"
+    doc = json.loads(v2_alloc_path.read_text())
+    assert doc["codebook"] == "mcg"
+    assert doc["single_codebook_const_cb_compatible"] is True
+    assert doc["odd_halves_units_count"] == 0
+    assert doc["fast_decode_k_units_count"] == 72
+    assert doc["expert_k_histogram"] == {"2": 3328, "3": 5888}
+    assert abs(doc["realized_mean_k"] - 2.638889) < 1e-4
+    assert abs(doc["estimated_bpw"] - 2.659734) < 1e-4
+    for layer in range(24):
+        assert doc["units"][f"{layer:02d}:down_proj"]["uniform_k"] == 3
+
+
 if __name__ == "__main__":
     test_fp8_and_nvfp4_self_test()
     test_block_fp8_128x128_roundtrip()
     test_suh_mean_hoist_restores_exact_equality()
     test_shipped_allocation_invariants()
     test_float64_kl_scorer_controls()
+    test_v2_zero_bw_encoders_and_allocation()
     print("ALL_UNIT_TESTS_PASSED")

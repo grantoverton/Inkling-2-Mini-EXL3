@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "inkling2-mini-exl3"
-version = "0.2.0"
-description = "Reproducible EXL3 2.49 bpw quantization, Block-FP8 dense packing, KL healing, NVFP4 DFlash2 QAT, and float64 evaluation pipeline for Inkling-2-Mini."
+version = "0.3.0"
+description = "Reproducible V2 EXL3 2.67 bpw quantization, EXL3-K4 embeddings, exact 128x128 Block-FP8 dense packing, NVFP4-4/6 vision and DFlash2 r4, mixed-length KL healing, and float64 evaluation pipeline for Inkling-2-Mini."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.11"

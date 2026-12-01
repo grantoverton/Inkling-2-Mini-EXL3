@@ -10,9 +10,9 @@ Usage:
     python scripts/05_quantize_exl3.py \
         --model-dir ./work/Inkling-2-Mini \
         --hessians ./work/hessians/inkling2-layerwise.npz \
-        --k-map configs/alloc-mcg-2.50bpw-perproj.json \
+        --k-map configs/alloc-mcg-2.67bpw-v2-perproj.json \
         --codebook mcg \
-        --pack-dir ./work/packs/inkling2-exl3-mcg-2p50bpw-raw
+        --pack-dir ./work/packs/inkling2-exl3-v2-raw
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def main() -> None:
     ap.add_argument("--model-dir", required=True, help="Official BF16 Inkling-2-Mini checkpoint directory")
     ap.add_argument("--hessians", required=True, help="Layerwise Hessian .npz from 03_capture_hessians.py")
     ap.add_argument("--pack-dir", required=True, help="Output raw EXL3 pack directory")
-    ap.add_argument("--k-map", default=str(REPO_ROOT / "configs" / "alloc-mcg-2.50bpw-perproj.json"),
+    ap.add_argument("--k-map", default=str(REPO_ROOT / "configs" / "alloc-mcg-2.67bpw-v2-perproj.json"),
                     help="Per-(layer, projection) bit allocation JSON")
     ap.add_argument("--codebook", choices=("mcg", "mul1"), default="mcg")
     ap.add_argument("--receipt-dir", default=None, help="Optional directory for per-layer conversion receipts")

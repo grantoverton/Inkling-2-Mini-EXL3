@@ -1,4 +1,4 @@
-"""Vectorized fractional-K EXL3 trellis decode — MLX/Metal fast path.
+"""Vectorized fractional-K EXL3 trellis decode - MLX/Metal fast path.
 
 Frac unpack in NumPy across all tiles at once, then ponyexl3's Metal
 codebook decode + perm. Validated: bit-exact vs ref on integer K,

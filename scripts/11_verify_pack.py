@@ -10,21 +10,33 @@ Checks:
      identical FP16 suh vector for gate_proj and (separately) up_proj.
   3. model.safetensors.index.json covers every stored tensor with zero missing
      keys and zero leaked packed NVFP4/MXFP8 expert weights.
-  4. In --design-b mode:
+  4. In --v2 mode (V2 2.67 bpw all-in pack):
+     - k_histogram == {2: 3328, 3: 5888} with 9,216/9,216 single-codebook .mcg
+     - dense-00001.safetensors contains 145 exact 128x128 OCP FP8 E4M3FN LLM tensors
+       + EXL3-K4 mcg token embeddings (trellis [12564, 144, 64], suh [201024], svh [2304], mcg [])
+       + 500 BF16/F32 tensors
+     - dense-00002.safetensors contains 140 ModelOpt NVFP4-4/6 vision linears
+     - dflash2/model.safetensors contains 37 NVFP4 linears + NVFP4-4/6 codebooks,
+       config.json, and df2-vocab-32k.u32 (131,072 B)
+     - mtp.safetensors is absent, mtp_config is stripped, and checkpoint.json has no local paths
+  5. In --design-b mode (V1 Stage 2 Design B all-in pack):
      - dense-00001.safetensors contains 146 OCP FP8 E4M3FN LLM tensors
        (model.llm.embed 1x128 + 145 128x128) + 500 BF16/F32 tensors
      - mtp.safetensors is absent and mtp_config is stripped from config.json
      - dflash2/ contains NVFP4 model.safetensors, config.json, and df2-vocab-32k.u32 (131,072 B)
      - checkpoint.json contains no absolute local filesystem paths
-  5. In raw mode (--model-dir given without --design-b): verifies untouched dense
+  6. In raw mode (--model-dir given without --design-b / --v2): verifies untouched dense
      tensors and mtp.safetensors against the source checkpoint.
 
 Usage:
-    # Verify final Stage 2 Design B all-in pack:
-    python scripts/11_verify_pack.py --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --design-b --require-shared-suh
+    # Verify final V2 2.67 bpw all-in pack:
+    python scripts/11_verify_pack.py --pack-dir ./work/packs/Inkling-2-Mini-EXL3 --v2 --require-shared-suh
+
+    # Verify V1 Stage 2 Design B all-in pack:
+    python scripts/11_verify_pack.py --pack-dir ./work/packs/Inkling-2-Mini-EXL3-v1 --design-b --require-shared-suh
 
     # Verify intermediate raw EXL3 pack against source BF16 checkpoint:
-    python scripts/11_verify_pack.py --model-dir ./work/Inkling-2-Mini --pack-dir ./work/packs/raw --bits 2.4931
+    python scripts/11_verify_pack.py --model-dir ./work/Inkling-2-Mini --pack-dir ./work/packs/raw --bits 2.6389
 """
 from __future__ import annotations
 
@@ -97,7 +109,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pack-dir", required=True, help="EXL3 or Stage 2 Design B pack directory")
     ap.add_argument("--model-dir", default=None, help="Official BF16 source directory (for raw-pack byte checks)")
-    ap.add_argument("--design-b", action="store_true", help="Verify Stage 2 Design B Block-FP8 + NVFP4 DFlash2 layout")
+    ap.add_argument("--v2", action="store_true", help="Verify V2 2.67 bpw EXL3 + EXL3-K4 embed + NVFP4-4/6 vision/DFlash2 r4 layout")
+    ap.add_argument("--design-b", action="store_true", help="Verify V1 Stage 2 Design B Block-FP8 + NVFP4 DFlash2 layout")
     ap.add_argument("--require-shared-suh", action="store_true",
                     help="Require 24/24 layers to share gate_proj.suh & up_proj.suh across all 128 experts")
     ap.add_argument("--dense-sample", type=int, default=24)
@@ -157,8 +170,13 @@ def main() -> int:
     check(24 * 1152 <= total_exl3 <= 24 * 1536, f"total exl3 tensors {total_exl3}")
     print(f"  K histogram: {k_hist}")
     print(f"  marker histogram: {marker_hist}")
-    if args.design_b:
+    if args.design_b or args.v2:
         check(marker_hist == {".mcg": 9216}, f"single-codebook mcg across all 9,216 expert modules ({marker_hist})")
+    if args.v2:
+        check(
+            k_hist == {2: 3328, 3: 5888},
+            f"V2 expert K histogram == {{2: 3328, 3: 5888}} (got {k_hist})",
+        )
     if args.require_shared_suh:
         check(shared_gate == 24 and shared_up == 24,
               f"24/24 shared rotation scales (gate_proj={shared_gate}/24, up_proj={shared_up}/24)")
@@ -166,7 +184,7 @@ def main() -> int:
     # 2. Index consistency
     idx = json.loads((pack / "model.safetensors.index.json").read_text())
     wm = idx["weight_map"]
-    exl3_wm = [k for k in wm if k.endswith(EXL3_SUFFIXES)]
+    exl3_wm = [k for k in wm if k.endswith(EXL3_SUFFIXES) and not k.startswith("model.llm.embed.")]
     check(len(exl3_wm) == total_exl3, f"index exl3 entries {len(exl3_wm)} == shard tensors {total_exl3}")
     check(not any("mtp" in k for k in wm), "no mtp tensors in weight_map")
     check(all((not is_expert_tensor(k)) or k.endswith(EXL3_SUFFIXES) for k in wm),
@@ -186,7 +204,43 @@ def main() -> int:
     check(len(exl3_slots) == 9216, f"qcfg exl3 module slots {len(exl3_slots)}")
 
     # 4. Mode-specific dense + drafter checks
-    if args.design_b:
+    if args.v2:
+        d1_hdr = _safetensors_header(pack / "dense-00001.safetensors")
+        fp8_llm = [k for k, v in d1_hdr.items() if k != "__metadata__" and v["dtype"] == "F8_E4M3"]
+        scale_llm = [k for k in d1_hdr if k.endswith("_scale_inv")]
+        check(len(fp8_llm) == 145 and len(scale_llm) == 145,
+              f"dense-00001 Block-FP8 modules={len(fp8_llm)} scale_inv={len(scale_llm)} (expect 145/145)")
+        check(
+            "model.llm.embed.trellis" in d1_hdr
+            and d1_hdr["model.llm.embed.trellis"]["shape"] == [12564, 144, 64]
+            and "model.llm.embed.mcg" in d1_hdr
+            and d1_hdr["model.llm.embed.suh"]["shape"] == [201024]
+            and d1_hdr["model.llm.embed.svh"]["shape"] == [2304],
+            "dense-00001 carries EXL3-K4 mcg token embeddings ([12564, 144, 64] + suh/svh/mcg)",
+        )
+        d2_hdr = _safetensors_header(pack / "dense-00002.safetensors")
+        nv_vis = [k for k in d2_hdr if k.endswith(".weight_scale_2")]
+        check(len(nv_vis) == 140, f"dense-00002 ModelOpt NVFP4-4/6 vision linears={len(nv_vis)} (expect 140)")
+        check(not (pack / "mtp.safetensors").exists(), "mtp.safetensors absent in V2 pack")
+        cfg = json.loads((pack / "config.json").read_text())
+        check("mtp_config" not in cfg, "mtp_config stripped from config.json")
+        df2_dir = pack / "dflash2"
+        df2_st = df2_dir / "model.safetensors"
+        check(df2_st.is_file(), "dflash2/model.safetensors present")
+        if df2_st.is_file():
+            df2_hdr = _safetensors_header(df2_st)
+            nv_df2_lin = [k for k in df2_hdr if k.endswith(".weight_scale_2")]
+            check(len(nv_df2_lin) == 37, f"dflash2 NVFP4 linears={len(nv_df2_lin)} (expect 37)")
+            check(
+                "candidate_selector.predecessor_codebook_scale_2" in df2_hdr
+                and "candidate_selector.successor_codebook_scale_2" in df2_hdr,
+                "dflash2 candidate_selector codebooks quantized to NVFP4-4/6",
+            )
+        check((df2_dir / "config.json").is_file(), "dflash2/config.json present")
+        vocab_p = df2_dir / "df2-vocab-32k.u32"
+        check(vocab_p.is_file() and vocab_p.stat().st_size == 32768 * 4,
+              f"dflash2/df2-vocab-32k.u32 present ({vocab_p.stat().st_size if vocab_p.is_file() else 0} B)")
+    elif args.design_b:
         d1_hdr = _safetensors_header(pack / "dense-00001.safetensors")
         fp8_llm = [k for k, v in d1_hdr.items() if k != "__metadata__" and v["dtype"] == "F8_E4M3"]
         scale_llm = [k for k in d1_hdr if k.endswith("_scale_inv")]
