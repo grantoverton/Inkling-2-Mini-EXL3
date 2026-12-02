@@ -37,7 +37,7 @@ Evaluated in **float64** across all `200,058` unpadded vocabulary logits (`0%` t
 
 ### Verified Apple M5 Ultra (64-Core GPU) 0-ULP Throughput (`162aebdd3`, Zero `TF_*` Env Vars)
 
-Measured live on an **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** running `tensorfold-native` (`162aebdd3`, upstream PRs [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610) + [`#5791`](https://github.com/ashhart/TensorFold/pull/5791)) with native exact `128x128` Block-FP8 on Metal 4 NAX, `24/24` shared `suh` hoist, and bundled `NVFP4-4/6` `DFlash2 r4` (`9.72 GiB` text-only RSS, `10.48 GiB` with `--vision`, `0` unequal tokens vs `--drafter none` across every tested cell):
+Measured live on an **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** running `tensorfold-native` (`162aebdd3`, upstream PRs [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610) + [`#5791`](https://github.com/ashhart/TensorFold/pull/5791); [`v1.3.8`](https://github.com/ashhart/TensorFold/releases/tag/v1.3.8) ships `#5610` + `#5882` out of the box and `#5791` is queued for `v1.3.9`) with native exact `128x128` Block-FP8 on Metal 4 NAX, `24/24` shared `suh` hoist, and bundled `NVFP4-4/6` `DFlash2 r4` (`9.72 GiB` text-only RSS, `10.48 GiB` with `--vision`, `0` unequal tokens vs `--drafter none` across every tested cell):
 
 - **Thinking-ON Decode (`T=0.0`, `max_tokens=512`, `n=1 / 2 / 4 / 8`):** Code **`251.7 / 343.2 / 483.9 / 667.3 tok/s`** (`4.70 tok/rnd` at `n=1`), Pooled **`184.2 / 250.5 / 385.5 / 561.4 tok/s`** (`3.43 tok/rnd`).
 - **Concurrent Serve (`bench_concurrent.py`, `T=0.0`, `S=1 / 4 / 8`):** Code **`227.8 / 693.9 / 1,029.6 tok/s`** (`137.1` per-stream at `S=8`), Chat **`206.0 / 739.3 / 1,213.4 tok/s`** (`151.8` per-stream at `S=8`).
@@ -129,23 +129,22 @@ python scripts/09_eval_float64_kl.py \
   --out ./work/results/eval-std6-v2-float64.json
 ```
 
-### Serving with TensorFold
+### Serving with TensorFold (`v1.3.8+`)
 
-Download either pre-built V2 checkpoint directly from Hugging Face and serve it with upstream [TensorFold `main`](https://github.com/ashhart/TensorFold) (native Metal EXL3 support merged in [`ashhart/TensorFold#5610`](https://github.com/ashhart/TensorFold/pull/5610); follow-on speedups in [`#5791`](https://github.com/ashhart/TensorFold/pull/5791), gate: [`#4475`](https://github.com/ashhart/TensorFold/issues/4475)):
+Download either pre-built V2 checkpoint directly from Hugging Face and serve it with official **[TensorFold `v1.3.8+`](https://github.com/ashhart/TensorFold/releases/tag/v1.3.8)** (ships [`#5610`](https://github.com/ashhart/TensorFold/pull/5610) + [`#5882`](https://github.com/ashhart/TensorFold/pull/5882) out of the box; follow-on `v1.3.9` speed/RAM PRs: [`#5791`](https://github.com/ashhart/TensorFold/pull/5791), [`#5897`](https://github.com/ashhart/TensorFold/pull/5897), [`#5905`](https://github.com/ashhart/TensorFold/pull/5905)):
 
 ```bash
-# Base V2 checkpoint (10.08 GB all-in; substitute grant-ai/Inkling-2-Mini-EXL3-Liberated for Liberated V2)
+# 1. Install or upgrade TensorFold v1.3.8+ (prebuilt Apple Silicon binary; no Zig/Xcode/Python required)
+brew install ashhart/tensorfold/tensorfold   # or: brew upgrade tensorfold
+
+# 2. Download Base V2 checkpoint (10.08 GB all-in; substitute grant-ai/Inkling-2-Mini-EXL3-Liberated for Liberated V2)
 hf download grant-ai/Inkling-2-Mini-EXL3 --local-dir ~/models/Inkling-2-Mini-EXL3
 
-# Build upstream TensorFold (or use branch inkling2-exl3-speedups on grantoverton/TensorFold-pr for #5791)
-git clone https://github.com/ashhart/TensorFold.git
-cd TensorFold && zig build native -Doptimize=ReleaseFast -Dcpu=apple_m1
-
-# Serve on an OpenAI-compatible endpoint (DFlash2 r4 + RAM-aware Metal fast paths load automatically)
-./zig-out/native/bin/tensorfold-native serve ~/models/Inkling-2-Mini-EXL3 --port 8080 --vision
+# 3. Serve on an OpenAI-compatible endpoint (DFlash2 r4 + RAM-aware Metal fast paths load automatically)
+tensorfold serve ~/models/Inkling-2-Mini-EXL3 --port 8080 --vision
 ```
 
-Zero `TF_*` environment variables are required on 16 GB, 24 GB, 36 GB, or 96+ GB Macs. TensorFold sizes prefill chunks (`128` / `512` / `4096`), KV margins, and lane pools automatically to host RAM (omit `--vision` on 16 GB Macs for maximum context, or pass `--parallel 8` on 24 GB+ Macs).
+Zero `TF_*` environment variables are required on 16 GB, 24 GB, 36 GB, or 96+ GB Macs. TensorFold `v1.3.8+` sizes prefill chunks (`128` / `512` / `4096`), KV margins, and stream-state lane caps automatically to host RAM (omit `--vision` on 16 GB Macs for maximum context, or pass `--parallel 8` on 24 GB+ Macs). Prebuilt `macos-arm64` release archives are also available on the [v1.3.8 release page](https://github.com/ashhart/TensorFold/releases/tag/v1.3.8).
 
 ---
 
