@@ -135,3 +135,55 @@ Measured live on an **Apple Mac Studio M5 Ultra (64-core GPU, 96 GiB)** running 
 | **Concurrent Chat (`S=1/4/8`)** | **168.7** | - | **588.5** (`577.2` steady) | **996.4** (`973.7` steady) | `0` unequal vs plain |
 | **Cold Prefill (`2K / 8K / 32K`)** | **5,484** (`2K`) | - | **6,208** (`8K`) | **5,712** (`32K`) | `5/5` bit-exact per length |
 | **Live `--vision` (`T=0.0` / `T=0.8`)** | **204.2** (`2.54x`) | - | **171.1** (`2.18x`) | - | `2/2` bit-exact vs plain |
+
+---
+
+## 4. Independent Apple M5 Max (40-Core, 128 GB) & M1 Pro (16 GB) Community Receipts
+
+Independent clean-box measurements on an **Apple M5 Max (40-core GPU, 128 GB unified memory, default `iogpu.wired_limit_mb=0`, measured sustained Metal R+W roofline `524.6 GB/s`, `58.1 TFLOP/s` FP16 GEMM)** plus an out-of-the-box auto-sizing check on an **Apple M1 Pro (16 GB)** (see [`#1`](https://github.com/grantoverton/Inkling-2-Mini-EXL3/issues/1)).
+
+### 4a. Unmodified `decode_think.py` & `prefill_real.py` on M5 Max (40-Core)
+
+Measured on V1 **`grant-ai/Inkling-2-Mini-EXL3@4817f552`** (`2.49 bpw` + bundled NVFP4 DFlash2) served with [`grantoverton/TensorFold-pr@438a2ced`](https://github.com/grantoverton/TensorFold-pr/tree/inkling2-exl3) (`--context 262144 --parallel 8`, zero `TF_*` env vars). Every cell logged `identity_ok = true`, `retried = 0`, `8/8` requests OK (decode) / `3/3` reps (prefill), backed by verbatim raw artifacts in [`docs/benchmarks/m5-max-40core/`](benchmarks/m5-max-40core/).
+
+**Thinking-ON Decode (`scripts/bench/decode_think.py`, `T = 0.0`, `max_tokens = 512`):**
+
+| Domain | `n=1` Stream Med (`tok/s`) | `n=1` `tok/rnd` | `n=8` Per-Stream Med (`tok/s`) | `n=8` Agg (`tok/s`) | `n=8` `tok/rnd` | Raw JSONs |
+|---|---:|---:|---:|---:|---:|---|
+| **Code** | **204.1** | `5.03` | **68.4** | **474.5** | `4.30` | [n1](benchmarks/m5-max-40core/decode_think_greedy_code_n1.json) · [n8](benchmarks/m5-max-40core/decode_think_greedy_code_n8.json) |
+| **Prose** | **129.5** | `3.04` | **56.6** | **358.3** | `2.52` | [n1](benchmarks/m5-max-40core/decode_think_greedy_prose_n1.json) · [n8](benchmarks/m5-max-40core/decode_think_greedy_prose_n8.json) |
+| **Chat** | **127.8** | `2.84` | **51.8** | **344.2** | `2.30` | [n1](benchmarks/m5-max-40core/decode_think_greedy_chat_n1.json) · [n8](benchmarks/m5-max-40core/decode_think_greedy_chat_n8.json) |
+| **Pooled (24-req)** | **137.9** *(146.3 agg)* | `3.46` | **58.0** | **387.9** | `2.87` | — |
+
+**Cold Prefill (`scripts/bench/prefill_real.py`, `n = 1`, 3 reps, `--prompt-cache-gib 0`, `cached_tokens = 0`):**
+
+| Target Length | Actual Prompt Tokens (3 Reps) | Cold Prefill Median (`tok/s`) | Median TTFT (`ms`) | Raw JSONL |
+|---|---:|---:|---:|---|
+| **2K** | `2,247–2,477` | **3,424.0** | `695.9` | [`prefill_real_2048.jsonl`](benchmarks/m5-max-40core/prefill_real_2048.jsonl) |
+| **8K** | `9,629–9,969` | **3,208.0** | `3,087.1` | [`prefill_real_8192.jsonl`](benchmarks/m5-max-40core/prefill_real_8192.jsonl) |
+| **32K** | `38,099–39,162` | **2,913.8** | `13,216.6` | [`prefill_real_32768.jsonl`](benchmarks/m5-max-40core/prefill_real_32768.jsonl) |
+
+### 4b. Cross-Engine M5 Max Shootout, Sybil Qualification & Downstream Task Receipts (V1 `@4817f552`)
+
+- **Uniform client-side SSE streaming shootout vs. `mlx-serve 26.11.4` 4-bit + BF16 DFlash2 (`configs/decode-prompts.json`, `max_tokens = 512`, `T = 0.0`):**
+  - `TensorFold` EXL3 (`2.49 bpw`) + NVFP4 DFlash2: `n=1` pooled **`129.3 tok/s`** (Code **`211.7`**), `n=2` agg `189.1`, `n=4` agg **`270.5`**, `n=8` agg **`375.6 tok/s`** (Code **`452.6`**); `--drafter none` `n=1` pooled `79.9 tok/s`.
+  - `mlx-serve 26.11.4` 4-bit + BF16 DFlash2 (default tree): `n=1` pooled `123.6 tok/s` (Code `170.0`), `n=4` agg `213.3`, `n=8` agg `263.2 tok/s` (Code `316.3`) — **`TensorFold` EXL3 led `n=8` aggregate throughput by `+42.7%`**. With `MLX_SERVE_INKLING2_TREE=0` (chain), `mlx-serve` `n=1` pooled rose to `130.7 tok/s` (Code `185.5`).
+- **Sybil 6-Gate Qualification (256K context, `iogpu.wired_limit_mb=0`):** Passed **`2/2`** (`145.7 / 1,864` and `114.0 / 1,840 tok/s` dec / pref), 15-minute sustained soak, and long-context needle recall at **`64K`** (**`117.2 tok/s`** dec / `2,712.7` pref) and **`116K`** (**`101.4 tok/s`** dec / `2,271.2` pref).
+- **External AIME 2025 & Dual-Server `SpecVerify` (`ashhart/Cortheon @8b06d65`, `9.4 GiB`):**
+  - Standalone `Inkling-2-Mini EXL3` (`--parallel 8`, `ReasonForge v5`): **`25/30 (83.3%)`** in `61.7s` avg (`+16 / −0` over `9/30` vanilla, exact McNemar `p = 3.05e-05***`, `0` macOS swapouts).
+  - Co-resident `SpecVerify` drafter (`9.4 GiB` → `Qwen3.8-Flash-Next oQ4e` on one 128 GB M5 Max): **`29/30 (96.7%)`** overall with **`14/14 (100.0%)`** drafter-accept precision in **`9.13s`** mean accept wall.
+
+### 4c. 3-Seed Deterministic Quality Eval (V1 vs. V2) & M1 Pro 16 GB Auto-Sizing Check
+
+**3-Seed 72-Task Deterministic Suite on M5 Max (Coding w/ unit tests, Math, Multi-Turn Tools, `64K–110K` Long Context; `T = 1.0, top_p = 0.95`, `TB = 3072`, seeds `42 / 1337 / 2026`):**
+
+| Checkpoint & TensorFold Build | Composite | Raw | Truncations | Short Decode (`tok/s`) | `64K–110K` LC Decode (`tok/s`) |
+|---|---:|---:|---:|---:|---:|
+| **V1** (`@4817f552`, `2.49 bpw`, `TensorFold-pr@438a2ced`) | **90.3** | `63/72` | `1` | `175.7` | `106.9` |
+| **V2** (`@d3319e99`, `2.67 bpw + DFlash2 r4`, `ashhart/TensorFold@f38491ee`) | **88.9** | `62/72` | **`0`** | `131.6` | `79.1` |
+
+*V2 eliminated the lone truncation across all 72 tasks and scored `12/12 (100%)` on `64K–110K` long context, `17/18` Math, `17/18` Tools, and `16/24` Coding. The `175.7 → 131.6 tok/s` difference reflects comparing pre-cleanup `438a2ced` (load-time Q8 dense/unembed) against `f38491ee` (`#5610` exact `128x128` Block-FP8 NAX + V2 `K=3` `down_proj` and `EXL3-K4` embeddings, measured prior to `#5791` / `#5905`).*
+
+**Apple M1 Pro 16 GB Out-of-the-Box Auto-Sizing Verification (`ashhart/TensorFold@f38491ee`, `#5610` + `#5882`, Zero `TF_*` Env Vars):**
+
+- Confirmed zero-OOM out-of-the-box startup and generation on V2 (`@d3319e99`) in a quick 16 GB throughput screen (`1,736` prompt / `256` completion tokens; auto-sized screen, not Sybil-qualified): **`6.7 tok/s`** with bundled `DFlash2 r4` (`9.69 GiB` peak RSS) and **`5.2 tok/s`** with `--drafter none` (`9.22 GiB` peak RSS).
