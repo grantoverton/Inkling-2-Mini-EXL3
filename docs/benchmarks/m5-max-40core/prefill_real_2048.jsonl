@@ -1,0 +1,4 @@
+{"ntok": 2048, "n": 1, "rep": 0, "tokens": 2477, "wall": 0.752, "prefill_tps": 3530.5, "requests": [{"ptok": 2477, "prefill_s": 0.701595666, "ttft_s": 0.702094541, "wall": 0.752, "sha": "012976d004be"}]}
+{"ntok": 2048, "n": 1, "rep": 1, "tokens": 2247, "wall": 0.724, "prefill_tps": 3412.8, "requests": [{"ptok": 2247, "prefill_s": 0.658411292, "ttft_s": 0.65889675, "wall": 0.724, "sha": "93f1535dfca6"}]}
+{"ntok": 2048, "n": 1, "rep": 2, "tokens": 2381, "wall": 0.739, "prefill_tps": 3424.0, "requests": [{"ptok": 2381, "prefill_s": 0.695389625, "ttft_s": 0.695870625, "wall": 0.739, "sha": "4bf50d759d7e"}]}
+SUMMARY {"ntok": 2048, "n": 1, "reps": 3, "prefill_tps_med": 3424.0, "ttft_ms_med": 695.9, "load": [2.23388671875, 2.36474609375, 2.32861328125]}
